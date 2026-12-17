@@ -24,8 +24,8 @@ flowchart TD
     A02["02 YaHS 挂载"]
     A03["03 Juicebox 人工纠错"]
     A04["04 juicer post"]
-    A05["05 LR_Gapcloser"]
-    A06["06 端粒 / gap 填补（DY11、TH2 另跑 final_fix）"]
+    A05["05 TGS-GapCloser2 候选"]
+    A06["06 严格 HiFi gap / 端粒"]
     A07["07 Racon 抛光 + 染色体改名"]
     A08["08 Merqury / BUSCO / QUAST"]
     A09["09 Hi-C 热图"]
@@ -95,7 +95,7 @@ soybean_assembly_annotation/
 
 - Linux 服务器（各步常用 16–64 线程）
 - Conda / Mamba（见 [env/README.md](env/README.md)）
-- 部分工具不在 conda 里：YaHS、juicer_tools、LR_Gapcloser、quarTeT、GeneMark-ETP、ProtHint、InterProScan
+- 部分工具不在 conda 里：YaHS、juicer_tools、TGS-GapCloser2、quarTeT、GeneMark-ETP、ProtHint、InterProScan
 - 参考：Wm82 / ZH13 基因组、Viridiplantae 蛋白库、SwissProt Diamond 库、BUSCO `embryophyta_odb10`、五套大豆参考蛋白（ZH13 v2/v3，Wm82 a2/gnm4/gnm6）
 
 GeneMark-ETP 需学术许可，运行 BRAKER3 前请自行申请。
@@ -127,7 +127,7 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 
 按编号顺序跑：先组装 01–07 得到 `*_Chr.fa`，再注释。组装 10 着丝粒需要 EDTA 的 TE GFF，应在注释 01 之后。
 
-第二批（BZ、DY11、TH2、TZX1998、TZX253）用 `assembly/batch2/` 组装，先跑 `01_prep_hifi_hic.sh`；HiFi 和 Hi-C 命名为 `<品种>_hifi.fq.gz`、`<品种>_hic_{1,2}.fq.gz`。这些脚本共用 `assembly/` 里的 Python 辅助脚本。DY11 和 TH2 在 06 之后又跑了 `assembly/06_gap_telo_final_fix.sh`。注释脚本与第一批相同，只把 `SAMPLES` 改成五个品种，`ROOT` 指向该批目录，`RNA_DIR` 仍用共享的 RNA 目录。基因组以 `samples.tsv` 为准：第 2 列是 FASTA，第 3 列是 sha256，第 7 列是注释输出目录。sha256 为 `PENDING` 时拒绝启动。
+第二批（BZ、DY11、TH2、TZX1998、TZX253）用 `assembly/batch2/`。先跑 `01_prep_hifi_hic.sh`。HiFi 和 Hi-C 命名为 `<品种>_hifi.fq.gz`、`<品种>_hic_{1,2}.fq.gz`。05–07 与第一批是同一套严格程序，脚本所在目录名为 `batch2` 时选择这五个品种，Python 辅助脚本仍在 `assembly/`。注释脚本与第一批相同，只把 `SAMPLES` 改成五个品种，`ROOT` 指向该批目录，`RNA_DIR` 仍用共享的 RNA 目录。基因组以 `samples.tsv` 为准：第 2 列是 FASTA，第 3 列是 sha256，第 7 列是注释输出目录。sha256 为 `PENDING` 时拒绝启动。这五套还没有用严格的 05–06 重装，注释也没有重跑。
 
 注释 09 的单样本写法是 `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`。10 和 11 用品种前缀：`SAMPLE=KD35 bash 10_final_anno.sh`、`SAMPLE=KD35 bash 11_final_function.sh`。10 不跑 BUSCO 时加 `RUN_BUSCO_FINAL=0`。重跑 10 之后要再跑 11。
 
@@ -177,7 +177,11 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 
 BZ、DY11、TH2、TZX1998、TZX253 还没有用这套 v2 重跑。它们上一版基因数仍是 BZ 54,837、DY11 54,189、TH2 54,751、TZX1998 54,153、TZX253 56,173，类别名是旧的。
 
-每套组装都是 20 条染色体，染色体上没有 N。quarTeT TeloExplorer（`-m 50`）对 40 个末端都报了端粒序列。有的末端最外 20 kb 内重复不到 50 次，有的端粒在末端内侧几十到大约 140 kb。N2L 和 DY11 的 Chr13 右端停在亚端粒，现有 ONT 读长延不出去；用同一批数据重跑也不会补上这段端粒。
+05 只写出 TGS-GapCloser2 的候选，不改 `04_t2t_output`。06 在没有至少 3 条独立 HiFi、并且有效跨越读段里至少 80% 支持同一条精确序列时，保留 N，也不把没有端粒的染色体末端补上。缺一个端粒末端就保持缺失。07 只抛光新插入的序列或端粒延伸，然后按 Wm82 把最长的 20 条 scaffold 改名为 Chr01–Chr20，再用 ZH13 核对。
+
+KD35 和 N2L 是按这套规则收口的。KD35 染色体上仍有 10 段 N，共 1,000 bp。18 条染色体两端都至少有 50 次端粒重复；Chr01 左端和 Chr06 右端没有。N2L 染色体上仍有 2 段 N，共 200 bp。17 条染色体两端都有；Chr06 右端、Chr17 左端、Chr19 右端没有。这两套在 06 都没有写入新序列，所以 07 没有抛光。两套都还留着未挂载 scaffold。它们不是没有 gap，也不是每个染色体末端都有端粒。
+
+BZ、DY11、TH2、TZX1998、TZX253 现有的 20 条染色体上没有 N，但那些 FASTA 来自旧的填补。它们还没有用现在这套严格的 05–06 重装，所以没有 N 不能算成当前规则的结果。
 
 ---
 

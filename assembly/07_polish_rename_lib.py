@@ -160,6 +160,71 @@ def cmd_make_windows(args: argparse.Namespace) -> None:
     print(f"[make-windows] n={len(windows)} -> {out_fa} ; {out_bed}")
 
 
+def cmd_subset_longest(args: argparse.Namespace) -> None:
+    seqs = read_fasta(Path(args.fasta))
+    ranked = sorted(seqs.items(), key=lambda kv: len(kv[1]), reverse=True)[: args.n]
+    write_fasta(Path(args.out_fa), dict(ranked))
+    for name, seq in ranked:
+        print(f"{name}\t{len(seq)}", file=sys.stderr)
+    print(f"[subset-longest] n={len(ranked)} -> {args.out_fa}")
+
+
+def cmd_make_windows_changes(args: argparse.Namespace) -> None:
+    """Windows on the 06 FASTA. Only inserted sequence is polished.
+
+    changes.tsv coordinates are 0-based on the baseline. The FASTA is the
+    sequence after those edits, so earlier length changes are accumulated.
+    GAP_DELETE removes N and does not create a window.
+    """
+    seqs = read_fasta(Path(args.fasta))
+    flank = args.flank
+    by = defaultdict(list)
+    for row in load_tsv(Path(args.changes)):
+        if row.get("kind") not in ("GAP_FILL", "END_EXTEND", "GAP_DELETE"):
+            continue
+        by[row["scaffold"]].append(row)
+    windows = []
+    for name, plist in by.items():
+        if name not in seqs:
+            continue
+        L = len(seqs[name])
+        delta = 0
+        for row in sorted(plist, key=lambda r: int(r["old_start0"])):
+            new_bp = int(row["new_bp"])
+            old_bp = int(row["old_bp"])
+            start0 = int(row["old_start0"]) + delta
+            end0 = start0 + new_bp
+            delta += new_bp - old_bp
+            if row["kind"] not in ("GAP_FILL", "END_EXTEND") or new_bp <= 0:
+                continue
+            start = max(1, start0 + 1 - flank)
+            end = min(L, end0 + flank)
+            wid = f"{name}__{row['kind']}_{row['patch_id']}_{start}_{end}"
+            windows.append(
+                {
+                    "id": wid,
+                    "scaffold": name,
+                    "kind": row["kind"],
+                    "start": start,
+                    "end": end,
+                    "note": f"new_bp={new_bp};patch={row['patch_id']}",
+                }
+            )
+    out_fa = Path(args.out_fa)
+    out_bed = Path(args.out_bed)
+    with out_fa.open("w") as fa, out_bed.open("w") as bed:
+        bed.write("window_id\tscaffold\tstart\tend\tkind\tnote\n")
+        for w in windows:
+            seq = seqs[w["scaffold"]][w["start"] - 1 : w["end"]]
+            fa.write(f">{w['id']}\n")
+            for i in range(0, len(seq), 80):
+                fa.write(seq[i : i + 80] + "\n")
+            bed.write(
+                f"{w['id']}\t{w['scaffold']}\t{w['start']}\t{w['end']}\t{w['kind']}\t{w['note']}\n"
+            )
+    print(f"[make-windows-changes] n={len(windows)} -> {out_fa}")
+
+
 def cmd_apply_windows(args: argparse.Namespace) -> None:
     seqs = read_fasta(Path(args.fasta))
     polished = read_fasta(Path(args.polished_windows))
@@ -257,6 +322,7 @@ def accumulate_support(
     restrict_to_first_20: bool,
 ) -> dict:
     support: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
+    spans: dict = defaultdict(lambda: defaultdict(list))
     with paf_path.open() as fh:
         for line in fh:
             if not line.strip():
@@ -268,6 +334,8 @@ def accumulate_support(
             strand = parts[4]
             tname = parts[5]
             try:
+                qstart = int(parts[2])
+                qend = int(parts[3])
                 alen = int(parts[10])
                 mapq = int(parts[11])
             except ValueError:
@@ -289,12 +357,29 @@ def accumulate_support(
             if tp and "tp:A:P" not in tp:
                 continue
             support[qname][cn][strand] += alen
-    return support
+            spans[qname][cn].append((qstart, qend))
+    return support, spans
+
+
+def union_bp(spans: list[tuple[int, int]]) -> int:
+    if not spans:
+        return 0
+    ordered = sorted(spans)
+    total = 0
+    start, end = ordered[0]
+    for nxt, stop in ordered[1:]:
+        if nxt <= end:
+            end = max(end, stop)
+        else:
+            total += end - start
+            start, end = nxt, stop
+    return total + (end - start)
 
 
 def judge_mapping(
     seqs: dict[str, str],
     support: dict,
+    spans: dict,
     restrict_to_first_20: bool,
     min_best_chr_ratio: float,
     min_strand_ratio: float,
@@ -325,6 +410,11 @@ def judge_mapping(
                     "plus_support": 0,
                     "minus_support": 0,
                     "strand_ratio": 0.0,
+                    "second_chr_num": "",
+                    "query_len": len(seqs[qname]),
+                    "query_covered_bp": 0,
+                    "query_coverage": 0.0,
+                    "review": "REVIEW",
                     "status": "NO_HIT",
                 }
             )
@@ -343,11 +433,25 @@ def judge_mapping(
         strand = "+" if plus >= minus else "-"
         strand_s = plus if strand == "+" else minus
         strand_ratio = strand_s / best_s if best_s else 0.0
+        qlen = len(seqs[qname])
+        covered = union_bp(spans.get(qname, {}).get(best_c, []))
+        query_coverage = covered / qlen if qlen else 0.0
+        second_chr = ranked[1][0] if len(ranked) > 1 else ""
         status = "PASS"
         if ratio < min_best_chr_ratio:
             status = "AMBIGUOUS_CHROMOSOME"
         if strand_ratio < min_strand_ratio:
             status = "AMBIGUOUS_ORIENTATION"
+        # 0.80 is a review line. It does not change PASS, so a real rearrangement is not dropped.
+        review = "OK"
+        if query_coverage < 0.80 or ratio < 0.80 or strand_ratio < 0.80:
+            review = "REVIEW"
+            print(
+                f"[rename-review] {qname} -> Chr{best_c:02d} "
+                f"query_coverage={query_coverage:.3f} chr_ratio={ratio:.3f} "
+                f"strand_ratio={strand_ratio:.3f} second_chr={second_chr or 'NA'}",
+                file=sys.stderr,
+            )
         rows.append(
             {
                 "old_name": qname,
@@ -361,6 +465,11 @@ def judge_mapping(
                 "plus_support": plus,
                 "minus_support": minus,
                 "strand_ratio": strand_ratio,
+                "second_chr_num": second_chr,
+                "query_len": qlen,
+                "query_covered_bp": covered,
+                "query_coverage": query_coverage,
+                "review": review,
                 "status": status,
             }
         )
@@ -380,6 +489,11 @@ def write_mapping_tsv(path: Path, rows: list[dict]) -> None:
         "plus_support",
         "minus_support",
         "strand_ratio",
+        "second_chr_num",
+        "query_len",
+        "query_covered_bp",
+        "query_coverage",
+        "review",
         "status",
     ]
     with path.open("w", newline="") as fh:
@@ -389,12 +503,13 @@ def write_mapping_tsv(path: Path, rows: list[dict]) -> None:
             out = dict(r)
             out["best_chr_ratio"] = f'{float(r["best_chr_ratio"]):.6f}'
             out["strand_ratio"] = f'{float(r["strand_ratio"]):.6f}'
+            out["query_coverage"] = f'{float(r["query_coverage"]):.6f}'
             w.writerow(out)
 
 
 def cmd_rename(args: argparse.Namespace) -> None:
     seqs = read_fasta(Path(args.fasta))
-    primary = accumulate_support(
+    primary, primary_spans = accumulate_support(
         Path(args.primary_paf),
         seqs,
         args.min_mapq,
@@ -404,6 +519,7 @@ def cmd_rename(args: argparse.Namespace) -> None:
     rows = judge_mapping(
         seqs,
         primary,
+        primary_spans,
         args.restrict_to_first_20,
         args.min_best_chr_ratio,
         args.min_strand_ratio,
@@ -412,7 +528,7 @@ def cmd_rename(args: argparse.Namespace) -> None:
 
     # ZH13 check
     if args.check_paf:
-        check = accumulate_support(
+        check, check_spans = accumulate_support(
             Path(args.check_paf),
             seqs,
             args.min_mapq,
@@ -422,6 +538,7 @@ def cmd_rename(args: argparse.Namespace) -> None:
         check_rows = judge_mapping(
             seqs,
             check,
+            check_spans,
             args.restrict_to_first_20,
             args.min_best_chr_ratio,
             args.min_strand_ratio,
@@ -475,6 +592,10 @@ def cmd_rename(args: argparse.Namespace) -> None:
         seq = seqs[name]
         if r["strand"] == "-":
             seq = revcomp(seq)
+        if seq != (revcomp(seqs[name]) if r["strand"] == "-" else seqs[name]):
+            sys.exit(f"ERROR sequence is not a rename/revcomp of {name}")
+        if len(re.findall(r"N+", seq)) != len(re.findall(r"N+", seqs[name])):
+            sys.exit(f"ERROR N-run count changed for {name}")
         main[int(r["chr_num"])] = (r["new_name"], seq, name)
         used.add(name)
 
@@ -517,6 +638,20 @@ def main() -> None:
     p.add_argument("--out-fa", required=True)
     p.add_argument("--out-bed", required=True)
     p.set_defaults(func=cmd_make_windows)
+
+    p = sp.add_parser("subset-longest")
+    p.add_argument("--fasta", required=True)
+    p.add_argument("--n", type=int, default=20)
+    p.add_argument("--out-fa", required=True)
+    p.set_defaults(func=cmd_subset_longest)
+
+    p = sp.add_parser("make-windows-changes")
+    p.add_argument("--fasta", required=True)
+    p.add_argument("--changes", required=True)
+    p.add_argument("--flank", type=int, default=20000)
+    p.add_argument("--out-fa", required=True)
+    p.add_argument("--out-bed", required=True)
+    p.set_defaults(func=cmd_make_windows_changes)
 
     p = sp.add_parser("apply-windows")
     p.add_argument("--fasta", required=True)

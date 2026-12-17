@@ -20,7 +20,7 @@ System or local builds (set paths in `config/config.env`):
 - [hifiasm](https://github.com/chhylp123/hifiasm)
 - [YaHS](https://github.com/c-zhou/yahs) + `juicer` helper
 - [juicer_tools](https://github.com/aidenlab/juicer) 1.9.9 jar
-- [LR_Gapcloser](https://github.com/CAFS-bioinformatics/LR_Gapcloser)
+- [TGS-GapCloser2](https://github.com/BGI-Qingdao/TGS-GapCloser)
 - [quarTeT](https://github.com/zy-zhang/quarTeT)
 - bwa, samtools, samblaster, minimap2
 

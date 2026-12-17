@@ -24,8 +24,8 @@ flowchart TD
     A02["02 YaHS scaffolding"]
     A03["03 Juicebox JBAT curation"]
     A04["04 juicer post"]
-    A05["05 LR_Gapcloser"]
-    A06["06 Telomere / gap fill (+ final_fix for DY11, TH2)"]
+    A05["05 TGS-GapCloser2 candidate"]
+    A06["06 Strict HiFi gap / telomere"]
     A07["07 Racon polish + Chr rename"]
     A08["08 Merqury / BUSCO / QUAST"]
     A09["09 Hi-C heatmap"]
@@ -95,7 +95,7 @@ Each script has a **config block (配置区)** at the top. Paths such as `/tiand
 
 - Linux server (this pipeline was run with 16–64 threads per step)
 - Conda / Mamba (see [env/README.md](env/README.md))
-- External tools not always shipped as conda packages: YaHS, juicer_tools, LR_Gapcloser, quarTeT, GeneMark-ETP, ProtHint, InterProScan
+- External tools not always shipped as conda packages: YaHS, juicer_tools, TGS-GapCloser2, quarTeT, GeneMark-ETP, ProtHint, InterProScan
 - Reference files: Wm82 and ZH13 genomes; Viridiplantae proteins; SwissProt Diamond DB; BUSCO `embryophyta_odb10`; five soybean reference proteomes (ZH13 v2/v3, Wm82 a2/gnm4/gnm6)
 
 GeneMark-ETP is academic-licensed software. Obtain it from the authors before running BRAKER3.
@@ -132,8 +132,8 @@ bash 01_run_hifiasm_t2t.sh
 bash 02_run_yahs.sh
 # ... Juicebox manual review of 03_JBAT_output ...
 bash 04_t2t.sh
-bash 05_run_gapcloser.sh
-bash 06_gap_telo.sh
+bash 05_run_tgsgapcloser.sh
+bash 06_run_strict.sh
 bash 07_polish_rename.sh
 bash 08_fa_qc.sh
 bash 09_run_hic_heatmap_cooler.sh
@@ -156,7 +156,7 @@ bash 10_final_anno.sh
 bash 11_final_function.sh
 ```
 
-The second batch (BZ, DY11, TH2, TZX1998, TZX253) was assembled with `assembly/batch2/` (`01_prep_hifi_hic.sh` first; HiFi and Hi-C named `<cultivar>_hifi.fq.gz` and `<cultivar>_hic_{1,2}.fq.gz`). These drivers share the Python helpers in `assembly/`. DY11 and TH2 also ran `assembly/06_gap_telo_final_fix.sh` after step 06. The same annotation scripts are kept for that batch with `SAMPLES` set to the five cultivars, `ROOT` set to the batch directory, and `RNA_DIR` left on the shared RNA directory. `samples.tsv` is the genome source: column 2 is the FASTA, column 3 is its sha256, and column 7 is the annotation output directory. A `PENDING` sha256 refuses to start.
+The second batch (BZ, DY11, TH2, TZX1998, TZX253) uses `assembly/batch2/`. Run `01_prep_hifi_hic.sh` first. HiFi and Hi-C are named `<cultivar>_hifi.fq.gz` and `<cultivar>_hic_{1,2}.fq.gz`. Steps 05–07 are the same strict programs as the first batch; the script directory name selects those five samples, and the Python helpers stay in `assembly/`. The same annotation scripts are kept for that batch with `SAMPLES` set to the five cultivars, `ROOT` set to the batch directory, and `RNA_DIR` left on the shared RNA directory. `samples.tsv` is the genome source: column 2 is the FASTA, column 3 is its sha256, and column 7 is the annotation output directory. A `PENDING` sha256 refuses to start. Those five genomes have not been rebuilt with this strict 05–06, and their annotation has not been rerun.
 
 Single-sample override: `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`. Steps 10 and 11 use the cultivar prefix, not the `_primary` assembly name: `SAMPLE=KD35 bash 10_final_anno.sh`. Skip the step-10 BUSCO with `RUN_BUSCO_FINAL=0`. Rerun step 11 after any rerun of step 10.
 
@@ -220,7 +220,11 @@ Protein BUSCO is embryophyta_odb10, longest protein per gene. KD35 and N2L below
 
 BZ, DY11, TH2, TZX1998, and TZX253 have not been rerun with this v2 pipeline. Their earlier counts were BZ 54,837, DY11 54,189, TH2 54,751, TZX1998 54,153, and TZX253 56,173 genes under the previous class names.
 
-Each assembly has 20 chromosomes and no N on those chromosomes. quarTeT TeloExplorer (`-m 50`) calls telomere sequence at all 40 ends. Some terminal tracts have fewer than 50 copies in the outer 20 kb, and some sit tens to about 140 kb inside the tip. The right end of Chr13 in N2L and DY11 stops in the subtelomere; the existing ONT reads do not extend it, and the same reads will not add that telomere on a rerun.
+Step 05 writes a TGS-GapCloser2 candidate and does not edit `04_t2t_output`. Step 06 keeps an N, or leaves a chromosome end without a telomere, unless at least three independent HiFi reads agree and at least 80% of the effective spanning reads support one exact sequence. A missing telomere end stays missing. Step 07 polishes only a new insertion or a telomere extension, then names the 20 longest scaffolds Chr01–Chr20 from Wm82 and checks them with ZH13.
+
+KD35 and N2L were closed with that rule. KD35 still has 10 chromosome N-runs, 1,000 bp in total. Eighteen chromosomes have at least 50 telomere copies at both ends; Chr01 has none on the left and Chr06 has none on the right. N2L still has 2 chromosome N-runs, 200 bp in total. Seventeen chromosomes have both ends; Chr06 right, Chr17 left and Chr19 right do not. Neither sample gained sequence at step 06, so step 07 did not polish them. Both also keep unplaced scaffolds. These assemblies are not gap-free, and not every chromosome end is a telomere.
+
+BZ, DY11, TH2, TZX1998 and TZX253 still have no N on their 20 chromosomes, but those FASTA files come from the earlier filler. They have not been rebuilt with this strict 05–06, so that absence of N is not a result of the current rules.
 
 ---
 

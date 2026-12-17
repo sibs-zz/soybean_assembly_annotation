@@ -8,10 +8,8 @@ set -euo pipefail
 #   3) QUAST-LG（vs Wm82）
 #   4) vs Wm82 / ZH13 点图（minimap2 asm5 + matplotlib；可选 nucmer）
 #
-# 输入优先：
+# 输入：
 #   07_polish_rename/${SAMPLE}/03_final/${SAMPLE}_Chr.fa
-# 回退：
-#   06_gap_telo/${SAMPLE}/04_final/${SAMPLE}_telo_gap_filled.fa
 #
 # 用法：
 #   bash 08_fa_qc.sh
@@ -88,11 +86,8 @@ hifi_for_sample() {
 resolve_input_fa() {
     local sample="$1"
     local fa07="${ROOT}/07_polish_rename/${sample}/03_final/${sample}_Chr.fa"
-    local fa06="${ROOT}/06_gap_telo/${sample}/04_final/${sample}_telo_gap_filled.fa"
     if [[ -s "$fa07" ]]; then
         echo "$fa07"
-    elif [[ -s "$fa06" ]]; then
-        echo "$fa06"
     else
         echo ""
     fi
