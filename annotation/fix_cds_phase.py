@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Rewrite CDS phase from exon length. Coordinates are not changed.
+
+GFF3 phase is the number of bases to skip from the transcription-direction
+start of this CDS fragment to the next codon. PASA writes the running
+remainder (cumulative length mod 3) instead, which swaps 1 and 2.
+
+A transcript whose CDS length is not divisible by 3 is left unchanged.
+A CDS line with several parents is split when those transcripts need
+different phase values.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+
+
+def parse_attr(text: str) -> dict[str, str]:
+    out = {}
+    for item in text.split(";"):
+        if "=" in item:
+            key, val = item.split("=", 1)
+            out[key] = val
+    return out
+
+
+def format_attr(attr: dict[str, str]) -> str:
+    return ";".join(f"{key}={val}" for key, val in attr.items() if val != "")
+
+
+def corrected_phases(parts: list[tuple[int, int]], strand: str) -> list[int] | None:
+    """Phase for each interval, in the same order as parts. None if not a full codon chain."""
+    total = sum(end - start + 1 for start, end in parts)
+    if total % 3:
+        return None
+    phases = [0] * len(parts)
+    cumulative = 0
+    order = sorted(range(len(parts)), key=lambda i: parts[i][0], reverse=(strand == "-"))
+    for index in order:
+        phases[index] = (3 - (cumulative % 3)) % 3
+        start, end = parts[index]
+        cumulative += end - start + 1
+    return phases
+
+
+def correct_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
+    rows = []
+    strand_of: dict[str, str] = {}
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            rows.append(line)
+            continue
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) < 9:
+            rows.append(line if line.endswith("\n") else line + "\n")
+            continue
+        attr = parse_attr(parts[8])
+        if parts[2] in ("mRNA", "transcript") and attr.get("ID"):
+            strand_of[attr["ID"]] = parts[6]
+        rows.append(parts)
+
+    by_parent: dict[str, list[int]] = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, list) or row[2] != "CDS":
+            continue
+        attr = parse_attr(row[8])
+        for parent in attr.get("Parent", "").split(","):
+            if parent:
+                by_parent.setdefault(parent, []).append(index)
+
+    stats = {"transcripts": 0, "changed_transcripts": 0, "changed_cds": 0, "partial": 0, "split": 0}
+    phase_at: dict[tuple[int, str], str] = {}
+    for parent, indexes in by_parent.items():
+        stats["transcripts"] += 1
+        strand = strand_of.get(parent) or rows[indexes[0]][6]
+        spans = [(int(rows[i][3]), int(rows[i][4])) for i in indexes]
+        phases = corrected_phases(spans, strand)
+        if phases is None:
+            stats["partial"] += 1
+            continue
+        changed = False
+        for index, phase in zip(indexes, phases):
+            phase_at[(index, parent)] = str(phase)
+            if rows[index][7] != str(phase):
+                changed = True
+                stats["changed_cds"] += 1
+        if changed:
+            stats["changed_transcripts"] += 1
+
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, list):
+            out.append(row if row.endswith("\n") else row + "\n")
+            continue
+        if row[2] != "CDS":
+            out.append("\t".join(row) + "\n")
+            continue
+        attr = parse_attr(row[8])
+        parents = [item for item in attr.get("Parent", "").split(",") if item]
+        wanted = [(parent, phase_at[(index, parent)]) for parent in parents if (index, parent) in phase_at]
+        if len(wanted) <= 1:
+            if wanted and row[7] != wanted[0][1]:
+                row[7] = wanted[0][1]
+            out.append("\t".join(row) + "\n")
+            continue
+        phases = {phase for _parent, phase in wanted}
+        if len(phases) == 1 and row[7] == next(iter(phases)):
+            out.append("\t".join(row) + "\n")
+            continue
+        stats["split"] += 1
+        for parent, phase in wanted:
+            piece = row[:]
+            piece[7] = phase
+            piece_attr = dict(attr)
+            piece_attr["Parent"] = parent
+            if piece_attr.get("ID"):
+                piece_attr["ID"] = f"{piece_attr['ID']}.{parent}"
+            piece[8] = format_attr(piece_attr)
+            out.append("\t".join(piece) + "\n")
+    return out, stats
+
+
+def correct_file(path: str, check_only: bool) -> dict[str, int]:
+    with open(path) as handle:
+        lines = handle.readlines()
+    new_lines, stats = correct_lines(lines)
+    if not check_only and (stats["changed_cds"] or stats["split"]):
+        directory = os.path.dirname(path) or "."
+        fd, tmp = tempfile.mkstemp(prefix=".phase.", dir=directory)
+        with os.fdopen(fd, "w") as handle:
+            handle.writelines(new_lines)
+        os.replace(tmp, path)
+    if check_only and (stats["changed_cds"] or stats["split"]):
+        stats["failed"] = 1
+    else:
+        stats["failed"] = 0
+    return stats
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("gff", nargs="+")
+    parser.add_argument("--check", action="store_true", help="do not write; exit 1 if a complete CDS phase is wrong")
+    args = parser.parse_args()
+    failed = 0
+    for path in args.gff:
+        stats = correct_file(path, args.check)
+        print(
+            f"{path}\ttranscripts={stats['transcripts']}\tchanged_transcripts={stats['changed_transcripts']}\t"
+            f"changed_cds={stats['changed_cds']}\tpartial_unchanged={stats['partial']}\tsplit={stats['split']}",
+            flush=True,
+        )
+        failed += stats["failed"]
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -10,10 +10,14 @@ Optional: nuclear-only (Chr01–Chr20) and minimum protein length.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fix_cds_phase import corrected_phases
 
 KEEP = {
     "gene",
@@ -252,9 +256,23 @@ def rebuild(feats: list[Feature]) -> list[Feature]:
             mf.ftype = "mRNA"
             mf.attrs = {"ID": tid, "Parent": gid}
             out.append(mf)
-            for c in sorted(kids.get(tid, []), key=lambda x: (x.start, x.end, x.ftype)):
+            child = kids.get(tid, [])
+            assign_cds_phase(mf, child)
+            for c in sorted(child, key=lambda x: (x.start, x.end, x.ftype)):
                 out.append(c)
     return out
+
+
+def assign_cds_phase(mrna: Feature, child: list[Feature]) -> None:
+    """PASA stores cumulative length mod 3. GFF3 phase is the skip to the next codon."""
+    cds = [ft for ft in child if ft.ftype == "CDS"]
+    if not cds:
+        return
+    phases = corrected_phases([(ft.start, ft.end) for ft in cds], mrna.strand or "+")
+    if phases is None:
+        return
+    for ft, phase in zip(cds, phases):
+        ft.phase = str(phase)
 
 
 def write_gff3(path: str, feats: list[Feature]) -> None:

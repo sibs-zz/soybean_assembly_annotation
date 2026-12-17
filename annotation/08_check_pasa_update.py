@@ -3,8 +3,11 @@
 
 Run this after step 08 finishes, including when the launch log already says
 success. The shell that started 08 may have read the script before this check
-was added. UTR, exon, CDS coordinates, CDS phase and translated protein must
-match. A transcript may be absent only when it is absent from both files.
+was added. UTR, exon and CDS coordinates, and the translated protein, must
+match. PASA writes CDS phase as the running remainder, not the GFF3 skip to
+the next codon, so phase is not required to equal the PASA column. Pack and
+step 10 recompute it. A transcript may be absent only when it is absent from
+both files.
 """
 
 from __future__ import annotations
@@ -152,11 +155,17 @@ def compare(label: str, left: dict, right: dict) -> list[str]:
         errors.append(f"{label} 多出转录本 {extra[:5]}")
     changed = []
     for tid in sorted(set(left) & set(right)):
-        if left[tid] != right[tid]:
+        if coordinate_view(left[tid]) != coordinate_view(right[tid]):
             changed.append(tid)
     if changed:
-        errors.append(f"{label} 坐标或 phase 改变 {changed[:5]}")
+        errors.append(f"{label} 坐标改变 {changed[:5]}")
     return errors
+
+
+def coordinate_view(row: dict) -> dict:
+    view = dict(row)
+    view["cds"] = tuple(sorted((start, end) for start, end, _phase in row["cds"]))
+    return view
 
 
 def main() -> int:
