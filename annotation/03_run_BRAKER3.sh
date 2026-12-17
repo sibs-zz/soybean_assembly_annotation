@@ -34,7 +34,7 @@ CONDA_BRAKER="${CONDA_BRAKER:-/home/zzh/anaconda3/envs/braker3}"
 BRAKER="${BRAKER:-${CONDA_BRAKER}/bin/braker.pl}"
 GENEMARK_PATH="${GENEMARK_PATH:-/tiandata2/zzh/tools/GeneMark-ETP-main/bin}"
 PROTHINT_PATH="${PROTHINT_PATH:-/tiandata2/zzh/tools/ProtHint/bin}"
-PROT_DB="${PROT_DB:-${ROOT}/anno/Viridiplantae.fa}"
+PROT_DB="${PROT_DB:-${SCRIPT_DIR}/Viridiplantae.fa}"
 
 # ============================================================
 

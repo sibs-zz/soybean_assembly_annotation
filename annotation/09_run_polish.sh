@@ -15,6 +15,7 @@ set -euo pipefail
 #   RNA     rna_clean/${sp}_RNA_Atlas_{1,2}.fq.gz
 #
 # Python 辅助脚本（同目录）：
+#   orf_classify.py
 #   filter_dot_protein_transcripts.py
 #   correct_nterm_starts.py
 #   build_publication_annotation.py
@@ -38,8 +39,10 @@ SAMPLES=(
     "N2L_primary"
 )
 
-ROOT="${ROOT:-/tiandata2/zzh/sjy_assembly}"
-RNA_DIR="${RNA_DIR:-${ROOT}/rna_clean}"
+ROOT="/tiandata2/zzh/sjy_assembly"
+RNA_DIR="${ROOT}/rna_clean"
+# shellcheck source=/dev/null
+source "${SCRIPT_DIR}/annot_common.sh"
 
 THREADS="${THREADS:-64}"
 SKIP_IF_DONE="${SKIP_IF_DONE:-1}"
@@ -167,10 +170,7 @@ init_sample_paths() {
     local sample="$1"
     PREFIX="${sample%%_*}"
 
-    GENOME="${ROOT}/07_polish_rename/${sample}/03_final/${sample}_Chr.fa"
-    if [[ ! -s "$GENOME" ]]; then
-        GENOME="${SCRIPT_DIR}/${PREFIX}_TE/${PREFIX}_Chr.fa.masked"
-    fi
+    GENOME="$(resolve_genome "$sample")"
 
     BRAKER_DIR="${SCRIPT_DIR}/BRAKER_${PREFIX}"
     MODELS_GFF="${SCRIPT_DIR}/${PREFIX}_models/${PREFIX}.models.gff3"
@@ -180,7 +180,7 @@ init_sample_paths() {
     else
         BRAKER_GFF="$BRAKER_RAW"
     fi
-    OUTDIR="${SCRIPT_DIR}/${PREFIX}_annotation_downstream"
+    OUTDIR="$(sample_field "$sample" 7)"
 
     RM_OUT="${SCRIPT_DIR}/${PREFIX}_TE/${PREFIX}_Chr.fa.out"
 
@@ -306,22 +306,7 @@ if [[ "${RUN_INTERPRO}" -eq 1 ]]; then
 fi
 
 if [[ "${CLEAN_SHARED_WORKDIRS}" -eq 1 ]]; then
-    echo
-    echo "============================================================"
-    echo "Preflight: clean shared work directories"
-    echo "============================================================"
-    ANNO_TEMP="${SCRIPT_DIR}/temp"
-    ANNO_AGAT_LOG="${SCRIPT_DIR}/agat_log_braker"
-    if [[ -d "${ANNO_TEMP}" ]]; then
-        echo "[INFO] Removing InterProScan temp: ${ANNO_TEMP}"
-        rm -rf "${ANNO_TEMP}"
-    fi
-    mkdir -p "${ANNO_TEMP}"
-    if [[ -d "${ANNO_AGAT_LOG}" ]]; then
-        echo "[INFO] Removing AGAT log: ${ANNO_AGAT_LOG}"
-        rm -rf "${ANNO_AGAT_LOG}"
-    fi
-    echo "[INFO] Preflight cleanup done."
+    echo "[INFO] InterProScan temp is per sample at OUTDIR/07_interpro/tmp. Shared ${SCRIPT_DIR}/temp is not removed."
 fi
 
 # ============================================================
@@ -405,40 +390,44 @@ echo "============================================================"
 
 TRANSCRIPT_FA="${OUTDIR}/02_sequences/${PREFIX}.transcripts.fa"
 CDS_FA="${OUTDIR}/02_sequences/${PREFIX}.cds.fa"
+PROTEIN_ALL="${OUTDIR}/02_sequences/${PREFIX}.protein.all.fa"
+ORF_TSV="${OUTDIR}/02_sequences/${PREFIX}.orf_class.tsv"
+ORF_COMPLETE="${OUTDIR}/02_sequences/${PREFIX}.protein.complete.fa"
 PROTEIN_FA="${OUTDIR}/02_sequences/${PREFIX}.protein.fa"
 
-if outputs_ready "${TRANSCRIPT_FA}" "${CDS_FA}" "${PROTEIN_FA}" "${QC_GFF}" "${QC_MARKER}"; then
-    log_skip "Step 2: sequences + QC GFF3 exist"
+if outputs_ready "${TRANSCRIPT_FA}" "${CDS_FA}" "${PROTEIN_ALL}" "${ORF_TSV}" "${ORF_COMPLETE}"; then
+    log_skip "Step 2: sequences and ORF classes exist"
 else
 PATH="${ENV_ANNP}:$PATH" gffread "${GFF_STD_RAW}" \
     -g "${GENOME}" \
     -w "${TRANSCRIPT_FA}" \
     -x "${CDS_FA}" \
-    -y "${PROTEIN_FA}"
+    -y "${PROTEIN_ALL}"
 
 echo
 echo "============================================================"
-echo "Step 2b. Remove transcripts with '.' in protein (gffread/DIAMOND)"
+echo "Step 2b. Classify ORFs; functional tools use complete proteins only"
 echo "============================================================"
 
-export QC_PROTEIN_FA="${PROTEIN_FA}"
-export QC_TRANSCRIPT_FA="${TRANSCRIPT_FA}"
-export QC_CDS_FA="${CDS_FA}"
-export QC_IN_GFF="${GFF_STD_RAW}"
-export QC_OUT_GFF="${QC_GFF}"
-export QC_DROPPED_LIST="${QC_DROPPED}"
-export QC_MARKER="${QC_MARKER}"
-
-python3 "${SCRIPT_DIR}/filter_dot_protein_transcripts.py"
+python3 "${SCRIPT_DIR}/orf_classify.py" \
+    --cds "${CDS_FA}" \
+    --protein "${PROTEIN_ALL}" \
+    --gff "${GFF_STD_RAW}" \
+    --table "${ORF_TSV}" \
+    --complete-protein "${ORF_COMPLETE}" \
+    --archive-dir "${OUTDIR}/02_sequences/orf_archive"
 fi
 
-# Downstream steps use QC-filtered annotation
-STD_GFF="${QC_GFF}"
+# The full GFF stays the annotation record. DIAMOND, eggNOG, InterProScan and BUSCO
+# read complete ORFs only. Salmon keeps the full transcript set.
+cp -f "${ORF_COMPLETE}" "${PROTEIN_FA}"
+STD_GFF="${GFF_STD_RAW}"
 
 check_file "${TRANSCRIPT_FA}" "Transcript fasta"
 check_file "${CDS_FA}" "CDS fasta"
-check_file "${PROTEIN_FA}" "Protein fasta"
-check_file "${STD_GFF}" "QC GFF3"
+check_file "${PROTEIN_FA}" "Complete-ORF protein fasta"
+check_file "${STD_GFF}" "Full GFF3"
+check_file "${ORF_TSV}" "ORF class table"
 
 echo "[INFO] Number of transcripts:"
 grep -c "^>" "${TRANSCRIPT_FA}" || true
@@ -446,16 +435,10 @@ grep -c "^>" "${TRANSCRIPT_FA}" || true
 echo "[INFO] Number of CDS:"
 grep -c "^>" "${CDS_FA}" || true
 
-echo "[INFO] Number of proteins:"
+echo "[INFO] Complete ORF proteins used for functional annotation:"
 grep -c "^>" "${PROTEIN_FA}" || true
 
-echo "[INFO] Proteins containing stop codon '*':"
-grep -v "^>" "${PROTEIN_FA}" | grep -c "\*" || true
-
-if [[ -s "${QC_DROPPED}" ]]; then
-    n_drop="$(awk 'NR>1' "${QC_DROPPED}" | wc -l)"
-    echo "[INFO] Dropped transcripts (dot in protein): ${n_drop} (see ${QC_DROPPED})"
-fi
+awk -F '\t' 'NR > 1 { n[$2]++ } END { for (k in n) printf "[INFO] ORF %s\t%d\n", k, n[k] }' "${ORF_TSV}"
 
 
 ############################
@@ -501,7 +484,7 @@ if [[ "${RUN_START_FIX}" -eq 1 ]]; then
             -q "${PROTEIN_FA}" \
             -d "${START_FIX_ZH13_DMND}" \
             -o "${START_FIX_ZH13_BLAST}" \
-            -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore \
+            -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen slen qcovhsp scovhsp \
             --evalue 1e-5 \
             --max-target-seqs 5 \
             --threads "${THREADS}"
@@ -511,7 +494,7 @@ if [[ "${RUN_START_FIX}" -eq 1 ]]; then
             -q "${PROTEIN_FA}" \
             -d "${START_FIX_WM82_DMND}" \
             -o "${START_FIX_WM82_BLAST}" \
-            -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore \
+            -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen slen qcovhsp scovhsp \
             --evalue 1e-5 \
             --max-target-seqs 5 \
             --threads "${THREADS}"
@@ -735,7 +718,7 @@ if [[ "${RUN_DIAMOND}" -eq 1 ]]; then
         -q "${PROTEIN_FA}" \
         -d "${SWISSPROT_DMND}" \
         -o "${SWISSPROT_OUT}" \
-        -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore stitle \
+        -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore stitle qlen slen qcovhsp scovhsp \
         --evalue 1e-5 \
         --max-target-seqs 5 \
         --threads "${THREADS}"
@@ -812,7 +795,7 @@ run_ref_proteome_diamond() {
         -q "${PROTEIN_FA}" \
         -d "${dmnd_db}" \
         -o "${blast_out}" \
-        -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore \
+        -f 6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen slen qcovhsp scovhsp \
         --evalue "${REF_DIAMOND_EVALUE}" \
         --max-target-seqs "${REF_DIAMOND_MAX_TARGET_SEQS}" \
         --threads "${THREADS}"
@@ -829,17 +812,28 @@ if os.path.exists(blast) and os.path.getsize(blast) > 0:
     with open(blast) as f:
         for line in f:
             p = line.rstrip("\\n").split("\\t")
-            if len(p) < 12:
+            if len(p) < 16:
+                continue
+            try:
+                ident = float(p[2])
+                evalue = float(p[10])
+                bits = float(p[11])
+                qcov = float(p[14])
+                scov = float(p[15])
+            except ValueError:
+                continue
+            if ident < 50 or qcov < 50 or scov < 50 or evalue > 1e-5:
                 continue
             q = p[0]
-            if q not in best_hit:
-                best_hit[q] = p
+            prev = best_hit.get(q)
+            if prev is None or bits > prev[0]:
+                best_hit[q] = (bits, p, p[14], p[15], qcov >= 70 and scov >= 70, qcov >= 80 and scov >= 80)
 
 with open(best, "w") as w:
-    w.write("query_id\\tref_id\\tpident\\tlength\\tevalue\\tbitscore\\tref_label\\n")
+    w.write("query_id\\tref_id\\tpident\\tlength\\tevalue\\tbitscore\\tref_label\\tqcovhsp\\tscovhsp\\tpass70\\tpass80\\n")
     for q in sorted(best_hit):
-        p = best_hit[q]
-        w.write(f"{p[0]}\\t{p[1]}\\t{p[2]}\\t{p[3]}\\t{p[10]}\\t{p[11]}\\t{label}\\n")
+        _bits, p, qcov, scov, pass70, pass80 = best_hit[q]
+        w.write(f"{p[0]}\\t{p[1]}\\t{p[2]}\\t{p[3]}\\t{p[10]}\\t{p[11]}\\t{label}\\t{qcov}\\t{scov}\\t{int(pass70)}\\t{int(pass80)}\\n")
 
 print(f"[INFO] {label} best hits: {len(best_hit)} -> {best}")
 PY
@@ -983,63 +977,103 @@ PY
 
     check_file "${RM_BED}" "RepeatMasker BED"
 
-    PATH="${ENV_ANNP}:$PATH" bedtools intersect \
-        -a "${GENE_BED}" \
-        -b "${RM_BED}" \
-        -wo \
-        > "${GENE_TE_OVERLAP}" || true
-
-    PATH="${ENV_ANNP}:$PATH" bedtools intersect \
-        -a "${CDS_BED}" \
-        -b "${RM_BED}" \
-        -wo \
-        > "${CDS_TE_OVERLAP}" || true
-
     python - <<PY
 from collections import defaultdict
 
-gene_bed = "${GENE_BED}"
-overlap = "${GENE_TE_OVERLAP}"
+gff = "${STD_GFF}"
+rm_bed = "${RM_BED}"
 out = "${GENE_TE_SUMMARY}"
 
-gene_len = {}
-with open(gene_bed) as f:
-    for line in f:
-        p = line.rstrip("\\n").split("\\t")
-        if len(p) < 4:
-            continue
-        chrom, start, end, gene = p[:4]
-        gene_len[gene] = int(end) - int(start)
+def parse_attr(text):
+    data = {}
+    for item in text.strip().split(";"):
+        if "=" in item:
+            key, val = item.split("=", 1)
+            data[key] = val
+    return data
 
-overlap_bp = defaultdict(int)
-repeat_names = defaultdict(set)
-repeat_classes = defaultdict(set)
+def merge(intervals):
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged = [list(ordered[0])]
+    for start, end in ordered[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(start, end) for start, end in merged]
 
-try:
-    with open(overlap) as f:
-        for line in f:
-            p = line.rstrip("\\n").split("\\t")
-            if len(p) < 11:
+def overlap_bp(feature, gaps):
+    total = 0
+    for start, end in feature:
+        for gstart, gend in gaps:
+            if gend <= start:
                 continue
-            gene = p[3]
-            rep_name = p[7]
-            rep_class = p[8]
-            bp = int(p[-1])
-            overlap_bp[gene] += bp
-            repeat_names[gene].add(rep_name)
-            repeat_classes[gene].add(rep_class)
-except FileNotFoundError:
-    pass
+            if gstart >= end:
+                break
+            total += min(end, gend) - max(start, gstart)
+    return total
 
-with open(out, "w") as w:
-    w.write("gene_id\\tgene_length\\tTE_overlap_bp\\tTE_overlap_ratio\\tTE_repeat_names\\tTE_repeat_classes\\n")
-    for gene in sorted(gene_len):
-        length = gene_len[gene]
-        bp = overlap_bp.get(gene, 0)
-        ratio = bp / length if length > 0 else 0
-        names = ",".join(sorted(repeat_names[gene])) if gene in repeat_names else "NA"
-        classes = ",".join(sorted(repeat_classes[gene])) if gene in repeat_classes else "NA"
-        w.write(f"{gene}\\t{length}\\t{bp}\\t{ratio:.4f}\\t{names}\\t{classes}\\n")
+te = defaultdict(list)
+with open(rm_bed) as handle:
+    for line in handle:
+        parts = line.rstrip("\\n").split("\\t")
+        if len(parts) < 5:
+            raise SystemExit(f"TE BED 列不足: {rm_bed}")
+        te[parts[0]].append((int(parts[1]), int(parts[2]), parts[3], parts[4]))
+merged = {chrom: merge([(start, end) for start, end, _name, _cls in rows]) for chrom, rows in te.items()}
+
+genes = {}
+tx2gene = {}
+exons = defaultdict(list)
+cds = defaultdict(list)
+with open(gff) as handle:
+    for line in handle:
+        if line.startswith("#") or not line.strip():
+            continue
+        parts = line.rstrip("\\n").split("\\t")
+        if len(parts) < 9:
+            continue
+        chrom, _source, feature, start, end = parts[0], parts[1], parts[2], int(parts[3]) - 1, int(parts[4])
+        attr = parse_attr(parts[8])
+        if feature == "gene" and attr.get("ID"):
+            genes[attr["ID"]] = (chrom, start, end)
+        elif feature in ("mRNA", "transcript") and attr.get("ID") and attr.get("Parent"):
+            tx2gene[attr["ID"]] = attr["Parent"].split(",")[0]
+        elif feature in ("exon", "CDS"):
+            parent = attr.get("Parent", "")
+            for tid in parent.split(","):
+                gid = tx2gene.get(tid)
+                if gid:
+                    (exons if feature == "exon" else cds)[gid].append((start, end))
+
+with open(out, "w") as handle:
+    handle.write("gene_id\\tgene_length\\tTE_overlap_bp\\tTE_overlap_ratio\\tTE_repeat_names\\tTE_repeat_classes\\tgene_TE_ratio\\texon_TE_ratio\\tCDS_TE_ratio\\tTE_status\\n")
+    for gene, (chrom, start, end) in sorted(genes.items()):
+        length = end - start
+        gaps = merged.get(chrom, [])
+        gene_bp = overlap_bp([(start, end)], gaps)
+        exon_iv = merge(exons.get(gene, []))
+        cds_iv = merge(cds.get(gene, []))
+        exon_bp = overlap_bp(exon_iv, gaps)
+        cds_bp = overlap_bp(cds_iv, gaps)
+        names, classes = set(), set()
+        for tstart, tend, name, cls in te.get(chrom, []):
+            if overlap_bp([(start, end)], [(tstart, tend)]) > 0:
+                names.add(name)
+                classes.add(cls)
+        gene_ratio = gene_bp / length if length else 0
+        exon_len = sum(b - a for a, b in exon_iv)
+        cds_len = sum(b - a for a, b in cds_iv)
+        exon_ratio = exon_bp / exon_len if exon_len else 0
+        cds_ratio = cds_bp / cds_len if cds_len else 0
+        handle.write(
+            f"{gene}\\t{length}\\t{gene_bp}\\t{gene_ratio:.4f}\\t"
+            f"{','.join(sorted(names)) if names else 'NA'}\\t"
+            f"{','.join(sorted(classes)) if classes else 'NA'}\\t"
+            f"{gene_ratio:.4f}\\t{exon_ratio:.4f}\\t{cds_ratio:.4f}\\tok\\n"
+        )
 
 print(f"[INFO] TE overlap summary written to {out}")
 PY
@@ -1112,10 +1146,11 @@ if [[ "${RUN_INTERPRO}" -eq 1 ]]; then
         exit 1
     fi
 
-    mkdir -p "${OUTDIR}/07_interpro"
+    mkdir -p "${OUTDIR}/07_interpro/tmp"
     echo "[INFO] InterProScan: ${INTERPROSCAN_BIN}"
     echo "[INFO] Input proteins: ${PROTEIN_FA}"
     echo "[INFO] Output base: ${INTERPRO_BASE}"
+    echo "[INFO] Temp: ${OUTDIR}/07_interpro/tmp"
     echo "[INFO] InterProScan may take several hours for a large proteome."
 
     "${INTERPROSCAN_BIN}" \
@@ -1125,6 +1160,7 @@ if [[ "${RUN_INTERPRO}" -eq 1 ]]; then
         -goterms \
         -pa \
         -cpu "${THREADS}" \
+        -T "${OUTDIR}/07_interpro/tmp" \
         -b "${INTERPRO_BASE}"
 
     check_file "${INTERPRO_TSV}" "InterProScan TSV (${INTERPRO_TSV})"
@@ -1151,9 +1187,10 @@ echo "============================================================"
 SALMON_INDEX="${OUTDIR}/09_salmon/${PREFIX}.salmon_index"
 SALMON_QUANT_DIR="${OUTDIR}/09_salmon/quants"
 EXPR_SUPPORT="${OUTDIR}/09_salmon/${PREFIX}.gene_expression_support.tsv"
+EXPR_TX="${OUTDIR}/09_salmon/${PREFIX}.transcript_expression.tsv"
 
 if [[ "${RUN_SALMON}" -eq 1 ]]; then
-    if outputs_ready "${EXPR_SUPPORT}" "${SALMON_QUANT_DIR}/${RNA_SAMPLE}/quant.sf"; then
+    if outputs_ready "${EXPR_SUPPORT}" "${EXPR_TX}" "${SALMON_QUANT_DIR}/${RNA_SAMPLE}/quant.sf"; then
         log_skip "Step 9: Salmon results exist -> ${EXPR_SUPPORT}"
     else
     check_file "${RNA_R1}" "RNA-seq R1"
@@ -1190,6 +1227,7 @@ from collections import defaultdict
 
 quant_dir = "${SALMON_QUANT_DIR}"
 out_gene = "${EXPR_SUPPORT}"
+out_tx = "${EXPR_TX}"
 tpm_cutoff = float("${TPM_CUTOFF}")
 gff = "${STD_GFF}"
 
@@ -1256,6 +1294,24 @@ with open(out_gene, "w") as w:
         count = gene_expressed_samples.get(gid, 0)
         supported = "yes" if count > 0 else "no"
         w.write(f"{gid}\\t{max_tpm:.4f}\\t{count}\\t{supported}\\n")
+
+tx_rows = {}
+for q in sorted(glob.glob(os.path.join(quant_dir, "*", "quant.sf"))):
+    sample = os.path.basename(os.path.dirname(q))
+    with open(q) as f:
+        r = csv.DictReader(f, delimiter="\\t")
+        for row in r:
+            tid = row["Name"]
+            tpm = float(row["TPM"])
+            reads = float(row.get("NumReads", "0") or 0)
+            prev = tx_rows.get(tid)
+            if prev is None or tpm > prev[1]:
+                tx_rows[tid] = (sample, tpm, reads)
+with open(out_tx, "w") as w:
+    w.write("transcript_id\\tsample\\tTPM\\tNumReads\\n")
+    for tid in sorted(tx_rows):
+        sample, tpm, reads = tx_rows[tid]
+        w.write(f"{tid}\\t{sample}\\t{tpm:.4f}\\t{reads:.4f}\\n")
 
 print(f"[INFO] Gene expression support written to {out_gene}")
 print(f"[INFO] Salmon samples parsed: {len(samples)}")
@@ -1366,15 +1422,24 @@ def load_ref_best(path, tx2gene_map):
             if len(p) < 6:
                 continue
             q, ref, pident, length, evalue, bitscore = p[:6]
+            try:
+                bits = float(bitscore)
+            except ValueError:
+                continue
             gid = tx2gene_map.get(q, q.split(".t")[0] if ".t" in q else q)
-            if gid not in gene_hit:
-                gene_hit[gid] = {
-                    "hit": ref,
-                    "pident": pident,
-                    "length": length,
-                    "evalue": evalue,
-                    "bitscore": bitscore,
-                }
+            rec = {
+                "hit": ref,
+                "pident": pident,
+                "length": length,
+                "evalue": evalue,
+                "bitscore": bitscore,
+                "qcov": p[7] if len(p) > 8 else "NA",
+                "scov": p[8] if len(p) > 8 else "NA",
+                "evidence_transcript_id": q,
+            }
+            prev = gene_hit.get(gid)
+            if prev is None or bits > float(prev["bitscore"]):
+                gene_hit[gid] = rec
     return gene_hit
 
 # Reference proteome best hits (all proteomes in blastdb manifest)
@@ -1400,13 +1465,19 @@ if os.path.exists(swiss) and os.path.getsize(swiss) > 0:
             if len(p) >= 13:
                 q = p[0]
                 gid = tx2gene.get(q, q.split(".t")[0] if ".t" in q else q)
-                if gid not in swiss_hit:
+                try:
+                    bits = float(p[11])
+                except ValueError:
+                    continue
+                prev = swiss_hit.get(gid)
+                if prev is None or bits > float(prev["bitscore"]):
                     swiss_hit[gid] = {
                         "hit": p[1],
                         "pident": p[2],
                         "evalue": p[10],
                         "bitscore": p[11],
                         "desc": p[12],
+                        "evidence_transcript_id": q,
                     }
 
 # eggNOG
@@ -1427,14 +1498,16 @@ if os.path.exists(eggnog) and os.path.getsize(eggnog) > 0:
                 row = dict(zip(header, p))
                 q = row.get("query", p[0])
                 gid = tx2gene.get(q, q.split(".t")[0] if ".t" in q else q)
-                eggnog_anno[gid] = {
-                    "preferred_name": row.get("Preferred_name", ""),
-                    "go": row.get("GOs", ""),
-                    "ko": row.get("KEGG_ko", ""),
-                    "pathway": row.get("KEGG_Pathway", ""),
-                    "pfam": row.get("PFAMs", ""),
-                    "desc": row.get("Description", ""),
-                }
+                if gid not in eggnog_anno:
+                    eggnog_anno[gid] = {
+                        "preferred_name": row.get("Preferred_name", ""),
+                        "go": row.get("GOs", ""),
+                        "ko": row.get("KEGG_ko", ""),
+                        "pathway": row.get("KEGG_Pathway", ""),
+                        "pfam": row.get("PFAMs", ""),
+                        "desc": row.get("Description", ""),
+                        "evidence_transcript_id": q,
+                    }
 
 # InterPro
 interpro_anno = defaultdict(lambda: {"ipr": set(), "pfam": set(), "go": set()})
@@ -1488,11 +1561,15 @@ with open(out, "w") as w:
             f"{label}_identity",
             f"{label}_evalue",
             f"{label}_bitscore",
+            f"{label}_qcov",
+            f"{label}_scov",
+            f"{label}_evidence_transcript",
         ])
     header.extend([
         "eggNOG_preferred_name", "eggNOG_description", "eggNOG_GO", "eggNOG_KEGG_KO", "eggNOG_KEGG_pathway", "eggNOG_PFAM",
         "InterPro_IDs", "InterPro_Pfam", "InterPro_GO",
         "TE_overlap_bp", "TE_overlap_ratio", "TE_repeat_classes",
+        "gene_TE_ratio", "exon_TE_ratio", "CDS_TE_ratio", "TE_status",
         "max_TPM", "expressed_sample_count", "expression_supported",
         "confidence_level"
     ])
@@ -1506,7 +1583,13 @@ with open(out, "w") as w:
         te = te_anno.get(gid, {})
         ex = expr_anno.get(gid, {})
 
-        te_ratio = float(te.get("TE_overlap_ratio", 0) or 0)
+        te_status = te.get("TE_status", "")
+        te_ratio = None
+        if te_status == "ok":
+            try:
+                te_ratio = float(te.get("CDS_TE_ratio"))
+            except (TypeError, ValueError):
+                te_ratio = None
         expr_support = ex.get("expression_supported", "NA")
 
         any_ref_hit = any(
@@ -1523,7 +1606,7 @@ with open(out, "w") as w:
             ip["go"]
         )
         has_expr = expr_support == "yes"
-        high_te = te_ratio >= 0.5
+        high_te = te_ratio is not None and te_ratio >= 0.5
 
         if high_te and not has_expr and not has_function:
             conf = "low_confidence_possible_TE"
@@ -1552,6 +1635,9 @@ with open(out, "w") as w:
                 rh.get("pident", "NA"),
                 rh.get("evalue", "NA"),
                 rh.get("bitscore", "NA"),
+                rh.get("qcov", "NA"),
+                rh.get("scov", "NA"),
+                rh.get("evidence_transcript_id", "NA"),
             ])
         row.extend([
             eg.get("preferred_name", "NA"),
@@ -1566,8 +1652,12 @@ with open(out, "w") as w:
             ",".join(sorted(ip["go"])) if ip["go"] else "NA",
 
             te.get("TE_overlap_bp", "NA"),
-            te.get("TE_overlap_ratio", "NA"),
+            te.get("TE_overlap_ratio", "NA") if te_status == "ok" else "NA",
             te.get("TE_repeat_classes", "NA"),
+            te.get("gene_TE_ratio", "NA") if te_status == "ok" else "NA",
+            te.get("exon_TE_ratio", "NA") if te_status == "ok" else "NA",
+            te.get("CDS_TE_ratio", "NA") if te_status == "ok" else "NA",
+            te_status or "missing",
 
             ex.get("max_TPM", "NA"),
             ex.get("expressed_sample_count", "NA"),
@@ -1664,13 +1754,19 @@ if [[ "${RUN_GENE_RENAME}" -eq 1 ]]; then
         python3 "${SCRIPT_DIR}/rename_gene_loci.py"
 
         check_file "${RENAMED_GFF}" "renamed annotated GFF3"
+        n_in="$(awk -F '\t' '$3 == "gene" { n++ } END { print n + 0 }' "${ANNOTATED_GFF}")"
+        n_out="$(awk -F '\t' '$3 == "gene" { n++ } END { print n + 0 }' "${RENAMED_GFF}")"
+        if [[ "${n_in}" -ne "${n_out}" ]]; then
+            die "12_renamed gene count ${n_out} != full annotated GFF ${n_in}; rename must keep every gene"
+        fi
+        echo "[INFO] 12_renamed keeps all ${n_out} genes from the full annotated GFF, not the ZH13 high-confidence subset"
         check_file "${GENE_ID_MAPPING}" "gene ID mapping table"
         check_file "${RENAMED_GENE_TABLE}" "renamed gene functional table"
         check_file "${RENAMED_PROTEIN_FA}" "renamed protein FASTA"
 
         echo
         echo "============================================================"
-        echo "Step 12b. ZH13-style structural GFF (gene/mRNA/exon/CDS/UTR only)"
+        echo "Step 12b. ZH13-style structural GFF (gene/mRNA/exon/CDS/UTR; introns from final exons)"
         echo "============================================================"
         python3 "${SCRIPT_DIR}/pack_structural_gff.py" \
             -i "${RENAMED_GFF}" \
@@ -1679,6 +1775,10 @@ if [[ "${RUN_GENE_RENAME}" -eq 1 ]]; then
             --min-aa "${PUB_MIN_AA}" \
             --genome "${GENOME}"
         mv "${RENAMED_GFF}.structural.tmp" "${RENAMED_GFF}"
+        n_pack="$(awk -F '\t' '$3 == "gene" { n++ } END { print n + 0 }' "${RENAMED_GFF}")"
+        if [[ "${n_pack}" -ne "${n_out}" ]]; then
+            die "pack_structural_gff changed the gene count from ${n_out} to ${n_pack}"
+        fi
         if [[ -s "${RENAMED_NUCLEAR_GFF}" ]]; then
             PATH="${ENV_ANNP}:$PATH" gffread "${RENAMED_NUCLEAR_GFF}" \
                 -g "${GENOME}" -y "${RENAMED_NUCLEAR_PROTEIN_FA}" || true

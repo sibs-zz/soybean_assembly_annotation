@@ -12,7 +12,7 @@ set -euo pipefail
 #   ${sp}_models/04_transcripts/${sp}.stringtie.gtf
 #   ${sp}_models/04_transcripts/${sp}.stringtie.fa
 #   ${sp}_models/04_transcripts/trinity_gg/Trinity-GG.fasta
-#   ${sp}_models/04_transcripts/${sp}.transcripts.fa   # 合并去冗余，给 PASA
+#   ${sp}_models/04_transcripts/${sp}.transcripts.fa   # 合并后只去掉完全相同的序列，给 PASA
 #
 # 不依赖 03 BRAKER。BAM 齐了就能跑。
 # ============================================================
@@ -104,27 +104,58 @@ for SAMPLE in "${SAMPLES[@]}"; do
         fi
     fi
 
-    # 合并转录本给 PASA
+    # 合并给 PASA。只收本次打开的来源，并加上来源前缀。
+    # 只去掉序列完全相同的记录，不按 95% 相似度合并旁系或可变剪接。
     tmp="${outdir}/.cat.fa"
     : >"$tmp"
-    [[ -s "$st_fa" ]] && cat "$st_fa" >>"$tmp"
-    [[ -s "$tr_fa" ]] && cat "$tr_fa" >>"$tmp"
+    if [[ "$RUN_STRINGTIE" == "1" && -s "$st_fa" ]]; then
+        awk '/^>/ {print ">ST_" substr($0, 2); next} {print}' "$st_fa" >>"$tmp"
+    fi
+    if [[ "$RUN_TRINITY" == "1" && -s "$tr_fa" ]]; then
+        awk '/^>/ {print ">TR_" substr($0, 2); next} {print}' "$tr_fa" >>"$tmp"
+    fi
     if [[ ! -s "$tmp" ]]; then
-        log "跳过合并：还没有 StringTie/Trinity fasta"
+        log "跳过合并：本次启用的 StringTie/Trinity 还没有 fasta"
         continue
     fi
-    if [[ -x "$SEQKIT" ]]; then
-        "$SEQKIT" seq -i -w 0 "$tmp" >"${tmp}.clean"
-        mv "${tmp}.clean" "$tmp"
-    fi
-    if [[ -x "$CDHIT" ]]; then
-        log "cd-hit-est 95% -> $all_fa"
-        use_env EDTA
-        "$CDHIT" -i "$tmp" -o "$all_fa" -c 0.95 -n 10 -T "$THREADS" -M 0 \
-            >"${outdir}/${sp}.cdhit.log" 2>&1 || cp "$tmp" "$all_fa"
-    else
-        cp "$tmp" "$all_fa"
-    fi
+    python3 - "$tmp" "$all_fa" "${outdir}/${sp}.transcript_duplicates.tsv" <<'PY'
+import sys
+src, dst, dup = sys.argv[1:]
+seen = {}
+order = []
+seqs = {}
+name = None
+chunks = []
+with open(src) as handle:
+    for line in handle:
+        if line.startswith(">"):
+            if name is not None:
+                seqs[name] = "".join(chunks).upper()
+            name = line[1:].split()[0]
+            order.append(name)
+            chunks = []
+        else:
+            chunks.append(line.strip())
+if name is not None:
+    seqs[name] = "".join(chunks).upper()
+kept = []
+with open(dup, "w") as handle:
+    handle.write("dropped_id\tkept_id\n")
+    for tid in order:
+        seq = seqs[tid]
+        if seq in seen:
+            handle.write(f"{tid}\t{seen[seq]}\n")
+            continue
+        seen[seq] = tid
+        kept.append(tid)
+with open(dst, "w") as handle:
+    for tid in kept:
+        handle.write(f">{tid}\n")
+        text = seqs[tid]
+        for i in range(0, len(text), 60):
+            handle.write(text[i:i + 60] + "\n")
+print(f"[INFO] exact transcript dedup in={len(order)} out={len(kept)}", flush=True)
+PY
     rm -f "$tmp"
     n=$(grep -c '^>' "$all_fa" || true)
     log "完成 $SAMPLE  transcripts=$n  $all_fa"

@@ -39,11 +39,12 @@ flowchart TD
     N04["04 StringTie + Trinity-GG"]
     N05["05 Mikado"]
     N06["06 PASA 比对"]
+    N06b["06b Helixer"]
     N07["07 EVM"]
     N08["08 PASA UTR 更新"]
     N09["09 功能注释 + 改名"]
-    N10["10 最终注释：修补、去冗余、反义筛选、短片段、BUSCO"]
-    N11["11 最终基因功能注释表"]
+    N10["10 正式蛋白编码集"]
+    N11["11 功能表 + 最终 Salmon"]
   end
 
   HiFi --> A01
@@ -56,18 +57,19 @@ flowchart TD
   A07 --> N01 --> N02 --> N03
   RNA --> N02
   N02 --> N04 --> N05 --> N06 --> N07 --> N08 --> N09 --> N10 --> N11
+  N06b --> N07
   N03 --> N07
 ```
 
-**发表用基因集**是 10 步写成的 `13_final/`，不是 09 步的 high-confidence 子集。三类基因互不重叠，共同条件是 Chr01–Chr20、置信度 ≥ medium、TE 重叠 ≤ 0.5：
+**发表用基因集**是 10 步写成的 `13_final/`，不是 09 步的 high-confidence 子集。三类基因只收 Chr01–Chr20。合格同源是相似度至少 50、双向覆盖至少 0.5、E 值不超过 1e-5。编码区 TE 覆盖超过 0.5 但有合格同源的基因留下并打标记。基因跨度上的 TE 比例不是硬门槛。
 
-| 类别 | 附加条件 |
-|------|----------|
-| `high_confidence` | 相对 ZH13 v3 的相似度 ≥ 50%，不要求表达 |
-| `expressed_zh13_below_50` | 有表达，相对 ZH13 v3 的相似度 < 50%；不用 ZH13 全长蛋白改写 |
-| `homolog_unexpressed` | 没有表达，相对 ZH13 v3 的相似度 < 50%，并且至少一套大豆参考蛋白的最高 bitscore 命中达到相似度 ≥ 50%、双向覆盖 ≥ 50% |
+| 类别 | 规则 |
+|------|------|
+| `conserved_HC` | 对 ZH13 v3 有合格命中，不要求表达 |
+| `alternative_homolog_HC` | ZH13 v3 没有合格命中，其他大豆参考有 |
+| `transcript_supported_nonreference` | 没有合格同源，保留转录本 TPM 之和至少 1，且编码区 TE 覆盖不超过 0.5。这一档是候选 |
 
-10 步会修补 high-confidence 短模型，去掉同链重复和碎片，反义 CDS 重叠只保留两侧都有可靠同源的基因对，去掉已有完整拷贝的无表达短片段，最后做蛋白 BUSCO。位点编号不重排。11 步为这一套最终注释写功能注释表。`12_renamed/` 保留改名后的模型和删除清单。
+短模型修订、反义排除和短片段排除默认只写报告，不改 `13_final`。位点编号不重排。11 步写功能表，并做一次带竞争转录本和基因组 decoy 的 Salmon。这次定量不回头改分类。`12_renamed/` 保留改名后的全部基因，包括后来没进正式集的基因。
 
 ---
 
@@ -125,7 +127,7 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 
 按编号顺序跑：先组装 01–07 得到 `*_Chr.fa`，再注释。组装 10 着丝粒需要 EDTA 的 TE GFF，应在注释 01 之后。
 
-第二批（BZ、DY11、TH2、TZX1998、TZX253）用 `assembly/batch2/` 组装，先跑 `01_prep_hifi_hic.sh`；HiFi 和 Hi-C 命名为 `<品种>_hifi.fq.gz`、`<品种>_hic_{1,2}.fq.gz`。这些脚本共用 `assembly/` 里的 Python 辅助脚本。DY11 和 TH2 在 06 之后又跑了 `assembly/06_gap_telo_final_fix.sh`。这一批的注释 01–09 用的是 `annotation/` 里的脚本，只把 `SAMPLES` 改成五个品种、`ROOT` 指向该批目录。
+第二批（BZ、DY11、TH2、TZX1998、TZX253）用 `assembly/batch2/` 组装，先跑 `01_prep_hifi_hic.sh`；HiFi 和 Hi-C 命名为 `<品种>_hifi.fq.gz`、`<品种>_hic_{1,2}.fq.gz`。这些脚本共用 `assembly/` 里的 Python 辅助脚本。DY11 和 TH2 在 06 之后又跑了 `assembly/06_gap_telo_final_fix.sh`。注释脚本与第一批相同，只把 `SAMPLES` 改成五个品种，`ROOT` 指向该批目录，`RNA_DIR` 仍用共享的 RNA 目录。基因组以 `samples.tsv` 为准：第 2 列是 FASTA，第 3 列是 sha256，第 7 列是注释输出目录。sha256 为 `PENDING` 时拒绝启动。
 
 注释 09 的单样本写法是 `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`。10 和 11 用品种前缀：`SAMPLE=KD35 bash 10_final_anno.sh`、`SAMPLE=KD35 bash 11_final_function.sh`。10 不跑 BUSCO 时加 `RUN_BUSCO_FINAL=0`。重跑 10 之后要再跑 11。
 
@@ -137,15 +139,16 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 
 10 步（`10_final_anno.sh`，辅助脚本 `curate_final_models.py`、`resolve_final_redundancy.py`、`antisense_qc.py` 和 `short_fragment_filter.py`）读取 `12_renamed`，在 `13_final/` 写成一套注释：
 
-1. 再查一遍 ORF。CDS 长度不能被 3 整除就删除整个基因；没有 CDS、没有 ATG、有内部终止或没有终止密码子就删除该转录本。09 步已经删除的基因不会回来。位点编号不重排。
-2. 保留三类互不重叠的核基因（Chr01–Chr20，置信度至少 medium，转座元件重叠不超过 0.5）：
-   - `high_confidence`：相对 ZH13 v3 的相似度 ≥ 50，不要求表达
-   - `expressed_zh13_below_50`：有表达，相对 ZH13 v3 的相似度 < 50
-   - `homolog_unexpressed`：没有表达，相对 ZH13 v3 的相似度 < 50，并且五套大豆参考蛋白里至少一套的最高 bitscore 命中同时满足相似度 ≥ 50、查询覆盖 ≥ 50%、参考覆盖 ≥ 50%、E-value ≤ 1e-5
-3. 只修补 high-confidence 短模型。同位点 miniprot 能恢复至少 80% 的 ZH13 蛋白、没有移码和框内终止时，才提出新 CDS。新 CDS 必须有 ATG、有终止密码子、长度能被 3 整除、没有内部终止。任一条件不满足就保留原模型。同一次修订里两个新 CDS 在同链重叠达到 200 bp 时，这两个延长都不写入。`expressed_zh13_below_50` 不用 ZH13 全长蛋白改写。
-4. 仍在这一套 `13_final` 里收尾：CDS 和蛋白完全相同的重复基因号合并，保留带 UTR 转录本的基因号。同链、同一 ZH13 基因，且一个基因的每条 CDS 坐标都已经是另一个基因的转录本时，删除多余基因号，不加成异构体。延长后才发生同链 CDS 重叠的模型恢复原 CDS。没有表达、短 CDS 和短蛋白都落在同一 ZH13 基因的长模型里的同链碎片从主注释去掉。
-5. 反义 CDS 重叠只保留两侧都有可靠同源的基因对。ZH13 v3 上也有同样反义 CDS 重叠的记为较高；ZH13 没有同样重叠的记为中等至较高。缺少可靠同源的单外显子反义模型，以及其余未归入这两档的反义对，从这一套注释排除，基因号记在 `*.final.antisense_excluded.tsv`。位点编号不重排。
-6. 每个基因取最终最长蛋白，比对 ZH13 v3 和 Wm82 a6。没有表达的 `high_confidence` 基因，如果对相似度 ≥ 50 的参考蛋白覆盖都不到一半，而同一个 ZH13 基因在本基因组已有覆盖 ≥ 80% 的拷贝，就从主注释去掉。候选和各完整拷贝的位置先按两侧最近的锚定基因换算到 ZH13 v3 坐标（锚定基因的 ZH13 最高命中唯一，相似度 ≥ 98，覆盖 ≥ 0.9），易位片段因此按其在 ZH13 中的位点比较。换算后位于该 ZH13 基因所在染色体、且比所有完整拷贝更靠近 ZH13 位置时，视为同位点模型保留。全部候选及处理结果记在 `*.final.short_fragment_qc.tsv`。
+1. 再查一遍 ORF。没有 CDS、含非 ACGT、长度不能被 3 整除、没有 ATG、有内部终止、没有末端终止，或 CDS 跨过 gap 的转录本去掉。一个基因只有一条合格转录本都不剩时才整基因移出。分别存成不完整、注释上的断裂 ORF，或跨 gap。断裂 ORF 这份文件只是注释类别，不是已经证实的生物学假基因。09 步已经删除的基因不会回来。位点编号不重排。基因边界、内含子、TE 和代表转录本按留下的转录本重写。
+2. Chr01–Chr20 上保留三类：
+   - `conserved_HC`：对 ZH13 v3 有合格命中
+   - `alternative_homolog_HC`：ZH13 v3 不合格，其他大豆参考合格
+   - `transcript_supported_nonreference`：没有合格同源，保留转录本 TPM 之和至少 1，编码区 TE 覆盖不超过 0.5
+   合格命中是相似度至少 50、双向覆盖至少 0.5、E 值不超过 1e-5，然后取 bitscore 最高的一条。表达量只加给拥有这条转录本的基因。相同蛋白序列可以共享同源命中。缺少 TE 结果的基因进 `uncertain_models.gff3`。编码区 TE 高但有合格同源的留下并打标记。没有同源也没有表达，或 TE 高且没有同源的，放在 `13_final` 旁边，不进蛋白编码集。
+3. 短模型修订默认 `CURATE_APPLY=0`，只写 `*.final.curation_candidates.tsv`，不改模型。没有改写时，`*.final.corrections.tsv` 和 `*.final.id_map.tsv` 只有表头。
+4. `resolve_final_redundancy.py` 仍会合并同链、外显子和 CDS 坐标都相同的基因。不同位置的相同序列不合并。较短且被包含的 CDS 保留并记录。修订表为空时不撤销延长。
+5. 反义检查（`ANTISENSE_APPLY=0`）和短片段检查（`SHORT_FRAGMENT_APPLY=0`）只写候选表，不删基因。要真正删除时把对应开关设为 1。
+6. 蛋白 BUSCO 用每个正式基因的最长蛋白。
 
 **对外报基因数、投注释**用 `13_final/`：
 
@@ -157,25 +160,22 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 - `*.final.gene_class.tsv`
 - `*.final.functional_annotation.tsv`（11 步）
 
-11 步（`11_final_function.sh`，辅助脚本 `final_function_table.py`）为 `13_final` 的每个基因写一行功能注释，删除和合并掉的基因号不出现。蛋白与 09 步某条蛋白完全相同的转录本，沿用那条蛋白的 eggNOG、InterProScan、SwissProt、ZH13 v3 和 Wm82 a6 结果；10 步延长或合并后的新蛋白用同样的工具和数据库重新注释。坐标改变的基因重新计算 TE 重叠。投稿用这张表，不用 `12_renamed/*.renamed.gene_functional_annotation.tsv`。
+11 步（`11_final_function.sh`，辅助脚本 `final_function_table.py`）为 `13_final` 的每个基因写一行功能注释。蛋白与 09 步某条蛋白完全相同的转录本，沿用那条蛋白的 eggNOG、InterProScan、SwissProt、ZH13 v3 和 Wm82 a6 结果；10 步改过的蛋白用同样的工具和数据库重新注释。两个样本可以放在同一次运行里，eggNOG 数据库只扫描一遍。随后对正式转录本、竞争转录本（不完整、断裂 ORF、跨 gap、不确定、TE 相关、未放置和非编码）以及作为 decoy 的基因组再做一次 Salmon。`*.final.salmon.tsv` 只汇总正式基因。和 10 步表达判断不一致的基因记在 `*.expression_class_disagreement.tsv`，分类不改。投稿用这张表，不用 `12_renamed/*.renamed.gene_functional_annotation.tsv`。
 
-`*.final.corrections.tsv` 记录每个被审查的短模型；改过的行同时保存旧蛋白和新蛋白。`*.final.id_map.tsv` 只记录发生替换的基因号或转录本号。筛选规则在 `*.final.criteria.txt`。每个基因取最长蛋白做的 BUSCO 摘要在 `*.final.busco.short_summary.txt`。
+筛选规则在 `*.final.criteria.txt`。每个基因取最长蛋白做的 BUSCO 摘要在 `*.final.busco.short_summary.txt`。
 
 重复序列仍在 `12_renamed/*.renamed.repeat.gff3.gz`。TE ID 不改成基因号。不要用 `12_renamed` 的全量 GFF 或 `11_publication/` 报基因数。
 
-### 本次 13_final 基因数
+### 基因数
 
-蛋白 BUSCO 用 embryophyta_odb10，每个基因取最长蛋白，在 10 步筛选之后计算。
+蛋白 BUSCO 用 embryophyta_odb10，每个基因取最长蛋白。下面 KD35 和 N2L 是 2026-12-17 完成的 v2。正式 EVM 权重是 BRAKER 4、Helixer 4、Mikado 7、miniprot 8、PASA 10。AUGUSTUS 和 GeneMark 留在 BRAKER 目录，不单独进入 EVM。
 
-| 品种 | 基因 | high_confidence | expressed_zh13_below_50 | homolog_unexpressed | BUSCO 完整 |
-|------|-----:|----------------:|------------------------:|--------------------:|------------|
-| KD35 | 55,848 | 53,093 | 932 | 1,823 | C:97.2% |
-| N2L | 53,857 | 51,515 | 800 | 1,542 | C:96.9% |
-| BZ | 54,837 | 52,160 | 983 | 1,694 | C:96.8% |
-| DY11 | 54,189 | 51,599 | 931 | 1,659 | C:97.2% |
-| TH2 | 54,751 | 52,153 | 971 | 1,627 | C:97.5% |
-| TZX1998 | 54,153 | 51,670 | 927 | 1,556 | C:96.6% |
-| TZX253 | 56,173 | 53,589 | 876 | 1,708 | C:96.4% |
+| 品种 | 基因 | conserved_HC | alternative_homolog_HC | transcript_supported_nonreference | 转录本 | BUSCO 完整 |
+|------|-----:|-------------:|-----------------------:|----------------------------------:|-------:|------------|
+| KD35 | 52,693 | 46,901 | 3,684 | 2,108 | 121,956 | C:99.5%（缺失 2） |
+| N2L | 51,476 | 46,261 | 3,249 | 1,966 | 117,558 | C:99.5%（缺失 3） |
+
+BZ、DY11、TH2、TZX1998、TZX253 还没有用这套 v2 重跑。它们上一版基因数仍是 BZ 54,837、DY11 54,189、TH2 54,751、TZX1998 54,153、TZX253 56,173，类别名是旧的。
 
 每套组装都是 20 条染色体，染色体上没有 N。quarTeT TeloExplorer（`-m 50`）对 40 个末端都报了端粒序列。有的末端最外 20 kb 内重复不到 50 次，有的端粒在末端内侧几十到大约 140 kb。N2L 和 DY11 的 Chr13 右端停在亚端粒，现有 ONT 读长延不出去；用同一批数据重跑也不会补上这段端粒。
 

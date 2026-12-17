@@ -19,8 +19,8 @@ ENV_NANOPORE="${ENV_NANOPORE:-${ANACONDA}/nanopore}"
 export PASAHOME="${PASAHOME:-${ENV_PASA}/opt/pasa-2.5.3}"
 export EVM_HOME="${EVM_HOME:-${ENV_EVM}/opt/evidencemodeler-2.1.0}"
 
-PROT_DB="${PROT_DB:-/tiandata2/zzh/sjy_assembly/anno/Viridiplantae.fa}"
-PROT_DMND="${PROT_DMND:-/tiandata2/zzh/sjy_assembly/anno/Viridiplantae.dmnd}"
+PROT_DB="${PROT_DB:-/tiandata2/zzh/sjy_assembly/annot_v2/Viridiplantae.fa}"
+PROT_DMND="${PROT_DMND:-/tiandata2/zzh/sjy_assembly/annot_v2/Viridiplantae.dmnd}"
 MIKADO_SCORING="${MIKADO_SCORING:-${ENV_MIKADO}/lib/python3.11/site-packages/Mikado/configuration/scoring_files/plant.yaml}"
 
 STRINGTIE="${STRINGTIE:-${ENV_ALIGNER}/bin/stringtie}"
@@ -84,13 +84,18 @@ link_trinity_gg_fasta() {
 
 # portcullis full 会做 sklearn 自训练；annot_mikado 没有 sklearn，C++ 报
 # "basic_string: construction from null is not valid"。拆成 prep/junc/filter --no_ml。
-# 已有 2-junc/*.junctions.tab 则跳过 ident，只做规则过滤。
+# 只有 junction 文件记录的基因组校验与当前冻结基因组一致时才跳过 ident。
 run_portcullis_no_ml() {
     local genome="$1" bam="$2" pc_dir="$3" threads="$4" max_intron="$5" logf="${6:-/dev/stderr}"
     local prep="${pc_dir}/1-prep"
     local tab=""
+    local stamp="${pc_dir}/.genome_sha256"
     mkdir -p "$pc_dir"
-    tab=$(find "$pc_dir" -name '*.junctions.tab' 2>/dev/null | head -1 || true)
+    if [[ -n "${LAST_GENOME_SHA:-}" && -s "$stamp" && "$(cat "$stamp")" == "$LAST_GENOME_SHA" ]]; then
+        tab=$(find "$pc_dir" -name '*.junctions.tab' 2>/dev/null | head -1 || true)
+    else
+        log "Portcullis 不复用旧 junction：缺少与当前基因组一致的校验"
+    fi
     if [[ -z "${tab:-}" || ! -s "$tab" ]]; then
         log "Portcullis prep -> $prep"
         portcullis prep -t "$threads" -o "$prep" "$genome" "$bam" >>"$logf" 2>&1
@@ -107,17 +112,36 @@ run_portcullis_no_ml() {
     mkdir -p "${pc_dir}/3-filt"
     portcullis filter --no_ml --canonical C,S --min_cov 2 --max_length "$max_intron" \
         -t "$threads" -o "${pc_dir}/3-filt/portcullis" "$prep" "$tab" >>"$logf" 2>&1
+    if [[ -n "${LAST_GENOME_SHA:-}" ]]; then
+        printf '%s\n' "$LAST_GENOME_SHA" >"$stamp"
+    fi
+}
+
+# samples.tsv 列：sample genome_fasta genome_sha256 assembly_version
+# rna_read1 rna_read2 annotation_outdir status
+SAMPLES_TSV="${SAMPLES_TSV:-${SCRIPT_DIR}/samples.tsv}"
+
+sample_field() {
+    local sample="$1"
+    local col="$2"
+    local value
+    [[ -s "$SAMPLES_TSV" ]] || die "缺少样本清单：$SAMPLES_TSV"
+    value=$(awk -F '\t' -v s="$sample" -v c="$col" 'NR > 1 && $1 == s { print $c; exit }' "$SAMPLES_TSV")
+    [[ -n "$value" ]] || die "samples.tsv 没有样本：$sample"
+    printf '%s\n' "$value"
 }
 
 resolve_genome() {
     local sample="$1"
-    local sp="${sample%%_*}"
-    local g="${ROOT}/07_polish_rename/${sample}/03_final/${sample}_Chr.fa"
-    if [[ ! -s "$g" ]]; then
-        g="${SCRIPT_DIR}/${sp}_TE/${sp}_Chr.fa.masked"
-    fi
-    [[ -s "$g" ]] || die "缺少基因组：$g"
-    echo "$g"
+    local g sha got
+    g=$(sample_field "$sample" 2)
+    sha=$(sample_field "$sample" 3)
+    [[ -n "$sha" && "$sha" != "PENDING" && "$sha" != "-" ]] || die "样本 $sample 的基因组尚未冻结（genome_sha256=${sha:-empty}），不能开始注释"
+    [[ -s "$g" ]] || die "冻结基因组不存在：$g"
+    got=$(sha256sum "$g" | awk '{ print $1 }')
+    [[ "$got" == "$sha" ]] || die "基因组校验失败 $sample：清单 $sha 实际 $got（$g）"
+    LAST_GENOME_SHA="$sha"
+    printf '%s\n' "$g"
 }
 
 resolve_bam() {

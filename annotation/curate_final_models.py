@@ -2,10 +2,12 @@
 """Revise short high-confidence models in place inside 13_final.
 
 13_final keeps one GFF and one set of FASTA files. A proposed CDS replaces
-the current model only when it has an ATG, a terminal stop, no internal stop,
-and a length divisible by 3. expressed_zh13_below_50 is not revised: those
-genes are defined by ZH13 v3 identity below 50, so a full ZH13 protein is not
-evidence for rewriting them. Locus IDs are not renumbered.
+the current coding sequence only when it has an ATG, a terminal stop, no
+internal stop, and a length divisible by 3. UTR intervals that do not overlap
+the new CDS stay on the transcript, and introns are rewritten from the final
+exons. expressed_zh13_below_50 is not revised: those genes are defined by
+ZH13 v3 identity below 50, so a full ZH13 protein is not evidence for
+rewriting them. Locus IDs are not renumbered.
 """
 
 import argparse
@@ -168,10 +170,9 @@ def translate(seq):
 def splice(cds_parts, chrom_seq):
     """Concatenate miniprot CDS intervals in transcription order.
 
-    Miniprot writes a phase column, but the CDS intervals already contain the
-    coding bases, including split codons. Skipping those phase bases drops
-    real codon sequence. The revised GFF therefore records phase 0 and the
-    FASTA is this concatenation.
+    Miniprot writes a phase column, and the CDS intervals already contain the
+    coding bases, including split codons. The sequence is this concatenation.
+    The GFF records each interval's own phase.
     """
     strand = cds_parts[0][3]
     ordered = sorted(cds_parts, key=lambda item: item[0], reverse=(strand == "-"))
@@ -195,6 +196,75 @@ def merge_intervals(intervals):
         else:
             out.append([start, end])
     return [(start, end) for start, end in out]
+
+
+def subtract_intervals(intervals, cover):
+    """Return the parts of intervals that do not overlap cover."""
+    pieces = [(start, end) for start, end in intervals if end >= start]
+    for cstart, cend in merge_intervals(cover):
+        nxt = []
+        for start, end in pieces:
+            if cend < start or cstart > end:
+                nxt.append((start, end))
+                continue
+            if cstart > start:
+                nxt.append((start, cstart - 1))
+            if cend < end:
+                nxt.append((cend + 1, end))
+        pieces = nxt
+    return [(start, end) for start, end in pieces if end >= start]
+
+
+def original_utrs(lines, txid):
+    """UTR of one transcript. Explicit UTR features win; otherwise use exons outside CDS."""
+    exons, cds, utr5, utr3 = [], [], [], []
+    strand = "+"
+    for line in lines:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) < 9:
+            continue
+        parent = attr(parts[8], "Parent").split(",")[0]
+        own = attr(parts[8], "ID")
+        if parts[2] == "mRNA" and own == txid:
+            strand = parts[6]
+            continue
+        if parent != txid:
+            continue
+        span = (int(parts[3]), int(parts[4]))
+        strand = parts[6]
+        if parts[2] == "exon":
+            exons.append(span)
+        elif parts[2] == "CDS":
+            cds.append(span)
+        elif parts[2] == "five_prime_UTR":
+            utr5.append(span)
+        elif parts[2] == "three_prime_UTR":
+            utr3.append(span)
+    if utr5 or utr3:
+        return utr5, utr3
+    if not exons or not cds:
+        return [], []
+    cds_merged = merge_intervals(cds)
+    outside = subtract_intervals(exons, cds_merged)
+    cds_start = min(start for start, _end in cds_merged)
+    cds_end = max(end for _start, end in cds_merged)
+    for start, end in outside:
+        if end < cds_start:
+            (utr3 if strand == "-" else utr5).append((start, end))
+        elif start > cds_end:
+            (utr5 if strand == "-" else utr3).append((start, end))
+    return utr5, utr3
+
+
+def splice_spans(spans, chrom_seq, strand):
+    ordered = sorted(spans, reverse=(strand == "-"))
+    parts = []
+    for start, end in ordered:
+        piece = chrom_seq[start - 1:end]
+        if strand == "-":
+            piece = rc(piece)
+        parts.append(piece)
+    return "".join(parts).upper()
 
 
 def intersect_len(left, right):
@@ -253,7 +323,7 @@ def load_hc(path):
     genes = {}
     with open(path) as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
-            if row["class"] == "high_confidence":
+            if row["class"] == "conserved_HC":
                 genes[row["gene_id"]] = row
     return genes
 
@@ -526,28 +596,52 @@ def cds_sequence(rec, genome):
     return seq
 
 
-def render_gene(gid, txid, rec):
-    coords = [(start, end) for start, end, _phase, _strand in rec["cds"]]
-    coords.extend(rec["stops"])
-    start = min(item[0] for item in coords)
-    end = max(item[1] for item in coords)
+def render_gene(gid, txid, rec, original_lines, chrom_seq):
+    """Write the revised gene, keeping UTR that sits outside the new CDS."""
+    cds = sorted(rec["cds"])
+    cds_spans = [(start, end) for start, end, _phase, _strand in cds]
+    utr5, utr3 = original_utrs(original_lines, txid)
+    utr5 = subtract_intervals(utr5, cds_spans)
+    utr3 = subtract_intervals(utr3, cds_spans)
+    exons = merge_intervals(utr5 + utr3 + cds_spans)
     chrom = rec["chrom"]
     strand = rec["strand"]
+    start = min(item[0] for item in exons)
+    end = max(item[1] for item in exons)
     note = f"Note=miniprot:{rec['target']}"
     lines = [
         f"{chrom}\tEVM\tgene\t{start}\t{end}\t.\t{strand}\t.\tID={gid}\n",
         f"{chrom}\tEVM\tmRNA\t{start}\t{end}\t.\t{strand}\t.\tID={txid};Parent={gid};{note}\n",
     ]
-    for index, (cstart, cend, phase, _strand) in enumerate(sorted(rec["cds"]), start=1):
+    for index, (estart, eend) in enumerate(exons, start=1):
         lines.append(
-            f"{chrom}\tEVM\tCDS\t{cstart}\t{cend}\t.\t{strand}\t0\t"
-            f"Parent={txid};ID={txid}.cds{index}\n"
-        )
-        lines.append(
-            f"{chrom}\tEVM\texon\t{cstart}\t{cend}\t.\t{strand}\t.\t"
+            f"{chrom}\tEVM\texon\t{estart}\t{eend}\t.\t{strand}\t.\t"
             f"Parent={txid};ID={txid}.exon{index}\n"
         )
-    return lines
+    intron_index = 0
+    for (_left_start, left_end), (right_start, _right_end) in zip(exons, exons[1:]):
+        if right_start <= left_end + 1:
+            continue
+        intron_index += 1
+        lines.append(
+            f"{chrom}\tEVM\tintron\t{left_end + 1}\t{right_start - 1}\t.\t{strand}\t.\t"
+            f"Parent={txid};ID={txid}.intron{intron_index}\n"
+        )
+    for index, (cstart, cend, phase, _strand) in enumerate(cds, start=1):
+        lines.append(
+            f"{chrom}\tEVM\tCDS\t{cstart}\t{cend}\t.\t{strand}\t{phase}\t"
+            f"Parent={txid};ID={txid}.cds{index}\n"
+        )
+    for kind, spans, suffix in (
+        ("five_prime_UTR", utr5, "utr5"),
+        ("three_prime_UTR", utr3, "utr3"),
+    ):
+        for index, (ustart, uend) in enumerate(sorted(spans), start=1):
+            lines.append(
+                f"{chrom}\tEVM\t{kind}\t{ustart}\t{uend}\t.\t{strand}\t.\t"
+                f"Parent={txid};ID={txid}.{suffix}{index}\n"
+            )
+    return lines, splice_spans(exons, chrom_seq, strand)
 
 
 def self_test(mrnas, genome, zh13_fasta, zh13_len):
@@ -804,7 +898,15 @@ def main():
     )
     for key, count in sorted(reason_counts.items(), key=lambda item: -item[1]):
         print(f"[INFO] {args.prefix}\t{key}\t{count}", flush=True)
+    report = os.path.join(final_dir, f"{args.prefix}.final.curation_candidates.tsv")
+    with open(report, "w") as handle:
+        handle.write("gene_id\taction\tkept_gene_id\tminiprot_id\treason\n")
+        for gid in sorted(decisions):
+            action, kept, mid, reason = decisions[gid]
+            handle.write(f"{gid}\t{action}\t{kept}\t{mid}\t{reason}\n")
+    print(f"[INFO] curation candidates -> {report}", flush=True)
     if args.dry_run:
+        print(f"{args.prefix}\treport_only\tno models overwritten", flush=True)
         return
 
     removed_genes = {
@@ -834,7 +936,12 @@ def main():
         if gid in removed_genes:
             continue
         if gid in applied:
-            new_blocks.append((gid, render_gene(gid, applied[gid]["tx"], applied[gid]["rec"])))
+            rendered_lines, tx_seq = render_gene(
+                gid, applied[gid]["tx"], applied[gid]["rec"], lines,
+                genome[applied[gid]["rec"]["chrom"]],
+            )
+            applied[gid]["tx_seq"] = tx_seq
+            new_blocks.append((gid, rendered_lines))
         else:
             new_blocks.append((gid, lines))
 
@@ -885,8 +992,10 @@ def main():
             for edit in applied.values():
                 if kind == "pep":
                     replace[edit["tx"]] = edit["protein"]
-                else:
+                elif kind == "cds":
                     replace[edit["tx"]] = edit["cds"]
+                else:
+                    replace[edit["tx"]] = edit["tx_seq"]
             stream_fasta(src, tmp(src), drop_tx, replace)
         list_tmp = tmp(os.path.join(final_dir, f"{args.prefix}.final.genes.list"))
         with open(list_tmp, "w") as handle:
@@ -955,7 +1064,9 @@ def main():
             "同一 ZH13 基因只有一个这样的模型时，在原基因号上延长。"
             "有多个模型时，只有落在同一条 miniprot 比对上的才合并，保留编号最小的基因号；"
             "不在同一条比对上的保持原模型。\n"
-            "新 CDS 必须同时满足：有 ATG、有终止密码子、长度能被 3 整除、没有内部终止、不含非 ACGT。"
+            "新 CDS 必须同时满足：有 ATG、有终止密码子、长度能被 3 整除、没有内部终止、不含非 ACGT。\n"
+            "原转录本中不与新 CDS 重叠的 5' 和 3' UTR 保留；exon 是这些 UTR 与新 CDS 的并集。"
+            "intron 按最终 exon 的间隙重写。转录本序列按最终 exon 拼接，CDS 和蛋白序列只含新编码区。\n"
             "新蛋白没有变长，或新编码区与仍保留的其他基因重叠达到 200 bp，则不改该基因。\n"
             "同一次修订中，两个新 CDS 在同链上重叠达到 200 bp 时，这两个延长都不写入。\n"
             "已在 12_renamed 删除清单中的基因不会回到注释里。位点编号不重排。\n"
@@ -1019,7 +1130,7 @@ def verify_outputs(args, gff_tmp, final_genes, class_tmp, list_tmp, edits_by_tx,
                 tx.append(tid)
                 if int(parts[3]) < gstart or int(parts[4]) > gend:
                     fail(f"mRNA outside gene: {tid}")
-            elif parts[2] in {"CDS", "exon"}:
+            elif parts[2] != "gene":
                 if int(parts[3]) < gstart or int(parts[4]) > gend:
                     fail(f"feature outside gene near {tx[-1] if tx else genes[-1]}")
     if genes != final_genes:
@@ -1061,10 +1172,13 @@ def verify_outputs(args, gff_tmp, final_genes, class_tmp, list_tmp, edits_by_tx,
             fail(f"{filename} still contains a removed transcript")
         for tid, edit in edits_by_tx.items():
             if filename.endswith(".proteins.fa"):
-                if seqs[tid] != edit["protein"]:
-                    fail(f"protein sequence was not overwritten: {tid}")
-            elif seqs[tid] != edit["cds"]:
-                fail(f"nucleotide sequence was not overwritten: {tid}")
+                expected, label = edit["protein"], "protein"
+            elif filename.endswith(".cds.fa"):
+                expected, label = edit["cds"], "CDS"
+            else:
+                expected, label = edit["tx_seq"], "transcript"
+            if seqs[tid] != expected:
+                fail(f"{label} sequence was not overwritten: {tid}")
             if filename.endswith(".cds.fa") and classify_cds(seqs[tid]):
                 fail(f"overwritten CDS is not a complete ORF: {tid}")
 

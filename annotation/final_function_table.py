@@ -8,6 +8,7 @@ and databases. Gene rows follow 13_final; removed and merged IDs do not appear.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import subprocess
@@ -73,8 +74,9 @@ def tool_paths(downstream, prefix):
 def run_tools(query, paths, threads):
     diamond_format = ["qseqid", "sseqid", "pident", "length", "mismatch", "gapopen", "qstart",
                       "qend", "sstart", "send", "evalue", "bitscore"]
-    jobs = [("swissprot", SWISSPROT_DMND, diamond_format + ["stitle"])]
-    jobs += [(label, db, diamond_format) for label, _name, db in REFS]
+    coverage = ["qlen", "slen", "qcovhsp", "scovhsp"]
+    jobs = [("swissprot", SWISSPROT_DMND, diamond_format + ["stitle"] + coverage)]
+    jobs += [(label, db, diamond_format + coverage) for label, _name, db in REFS]
     for key, db, fields in jobs:
         if not ready(paths[key], query):
             subprocess.run([
@@ -187,6 +189,32 @@ def first_hits(path, wanted, stitle=False):
     return hits
 
 
+def best_qualifying(path, wanted, pmin=50.0, cmin=50.0, emax=1e-5):
+    """Highest bitscore among hits that already pass identity and both coverages."""
+    hits = {}
+    if not os.path.isfile(path):
+        return hits
+    with open(path) as handle:
+        for line in handle:
+            p = line.rstrip("\n").split("\t")
+            if p[0] not in wanted or len(p) < 16:
+                continue
+            try:
+                ident = float(p[2])
+                evalue = float(p[10])
+                bits = float(p[11])
+                qcov = float(p[14])
+                scov = float(p[15])
+            except ValueError:
+                continue
+            if ident < pmin or qcov < cmin or scov < cmin or evalue > emax:
+                continue
+            prev = hits.get(p[0])
+            if prev is None or bits > prev[0]:
+                hits[p[0]] = (bits, p[1], p[2])
+    return {key: (hit, ident, "") for key, (_bits, hit, ident) in hits.items()}
+
+
 def best_hit_table(path, wanted):
     hits = {}
     with open(path) as handle:
@@ -231,27 +259,48 @@ def interpro_table(path, wanted):
     return rows
 
 
+def merge_intervals(intervals):
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged = [list(ordered[0])]
+    for start, end in ordered[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(start, end) for start, end in merged]
+
+
 def te_overlap(bed_path, genes):
-    by_chrom = defaultdict(list)
-    for gene_id, (chrom, start, end) in genes.items():
-        by_chrom[chrom].append((start - 1, end, gene_id))
-    total = defaultdict(int)
-    classes = defaultdict(set)
+    raw = defaultdict(list)
     with open(bed_path) as handle:
         for line in handle:
             p = line.rstrip("\n").split("\t")
-            if p[0] not in by_chrom:
+            if len(p) < 5:
                 continue
-            s, e = int(p[1]), int(p[2])
-            for gs, ge, gene_id in by_chrom[p[0]]:
-                bp = min(e, ge) - max(s, gs)
-                if bp > 0:
-                    total[gene_id] += bp
-                    classes[gene_id].add(p[4])
+            raw[p[0]].append((int(p[1]), int(p[2]), p[4]))
+    merged = {
+        chrom: merge_intervals([(start, end) for start, end, _cls in rows])
+        for chrom, rows in raw.items()
+    }
     out = {}
     for gene_id, (chrom, start, end) in genes.items():
-        length = end - start + 1
-        out[gene_id] = (f"{total[gene_id] / length:.4f}", ",".join(sorted(classes[gene_id])) or "NA")
+        gs, ge = start - 1, end
+        length = ge - gs
+        total = 0
+        for tstart, tend in merged.get(chrom, []):
+            if tend <= gs:
+                continue
+            if tstart >= ge:
+                break
+            total += min(ge, tend) - max(gs, tstart)
+        classes = set()
+        for tstart, tend, cls in raw.get(chrom, []):
+            if min(ge, tend) - max(gs, tstart) > 0:
+                classes.add(cls)
+        ratio = total / length if length else 0
+        out[gene_id] = (f"{ratio:.4f}", ",".join(sorted(classes)) or "NA")
     return out
 
 
@@ -336,7 +385,7 @@ def build_table(state):
     if new_ids:
         swiss.update(first_hits(tools["swissprot"], new_ids, stitle=True))
         for label, _name, _db in REFS:
-            refs[label].update(first_hits(tools[label], new_ids))
+            refs[label].update(best_qualifying(tools[label], new_ids))
         eggnog.update(eggnog_table(tools["eggnog"], new_ids))
         interpro.update(interpro_table(tools["interpro"], new_ids))
 
@@ -392,6 +441,7 @@ def build_table(state):
             "gene_class": classes[gene_id]["class"],
             "transcript_count": len(tids),
             "representative_transcript": tids[0],
+            "protein_sha256": hashlib.sha256(proteins[tids[0]].encode()).hexdigest(),
             "annotation_source": "修订蛋白重新注释" if any(t in new_ids for t in tids) else "沿用09结果",
             "gene_name": name or "NA",
             "product": product,
@@ -414,7 +464,7 @@ def build_table(state):
             "TE_overlap_ratio": te_ratio,
             "TE_repeat_classes": te_classes,
             "TE_recomputed": "yes" if gene_id in moved else "no",
-            "max_TPM": info.get("max_TPM", "NA"),
+            "screen_max_TPM": info.get("max_TPM", "NA"),
             "expression_supported": classes[gene_id]["expression_supported"],
         })
     header = list(rows[0])
@@ -434,7 +484,9 @@ def build_table(state):
         "10 步延长或合并后的新蛋白用同样的工具、数据库和参数重新注释，结果在 05_diamond、06_eggnog、07_interpro 的 final_novel 文件。\n"
         "基因的 eggNOG、SwissProt 和参考蛋白命中取蛋白最长、且有结果的转录本；InterPro 和 GO 取全部转录本的并集。"
         "product 依次取 eggNOG 描述、SwissProt 描述，否则为 hypothetical protein。\n"
-        "坐标改变的基因按 09 步的方法重新计算 TE 重叠；max_TPM 和 expression_supported 沿用 09 步对该基因号的定量。\n"
+        "坐标改变的基因按 09 步的方法重新计算 TE 重叠。screen_max_TPM 是 09 的初筛表达。"
+        "expression_supported 是 10 按保留转录本重新汇总后的结果。最终文库定量在 final.salmon.tsv，不回写分类。\n"
+        "功能注释按蛋白序列复用：protein_sha256 是代表蛋白的序列摘要，相同序列不重复计算，也不因此合并基因。\n"
         f"共 {len(rows)} 个基因，其中重新注释 {n_new} 个，有 eggNOG/SwissProt 描述或 InterPro 结构域的 {n_func} 个。\n"
     )
     with open(criteria_path, "w") as handle:

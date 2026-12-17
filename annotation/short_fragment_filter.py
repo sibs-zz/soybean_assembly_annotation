@@ -154,7 +154,7 @@ def write_fasta(path, records):
 def apply_exclusion(final, prefix, removed, classes):
     for gene_id in removed:
         row = classes[gene_id]
-        if row["class"] != "high_confidence" or row["expression_supported"] == "yes":
+        if row["class"] != "conserved_HC" or row["expression_supported"] == "yes":
             raise SystemExit(f"{prefix}: refusing to remove {gene_id} ({row['class']}, "
                              f"expression {row['expression_supported']})")
     gff_path = os.path.join(final, f"{prefix}.final.gff3")
@@ -302,7 +302,7 @@ def run_sample(downstream, prefix, args):
     candidates = []
     removed = {}
     for gene_id, row in classes.items():
-        if row["class"] != "high_confidence" or row["expression_supported"] == "yes":
+        if row["class"] != "conserved_HC" or row["expression_supported"] == "yes":
             continue
         best = ("NA", "NA", 0.0, 0.0)
         for label, _db in REFS:
@@ -373,7 +373,15 @@ def run_sample(downstream, prefix, args):
     ]
     candidates.sort(key=lambda item: (item["chrom"], int(item["start"]), item["gene_id"]))
     write_table(os.path.join(final, f"{prefix}.final.short_fragment_qc.tsv"), header, candidates)
-    class_counts, n_genes = apply_exclusion(final, prefix, removed, classes)
+    proposed_removed = len(removed)
+    if args.report_only:
+        removed = {}
+        class_counts = defaultdict(int)
+        for row in classes.values():
+            class_counts[row["class"]] += 1
+        n_genes = len(classes)
+    else:
+        class_counts, n_genes = apply_exclusion(final, prefix, removed, classes)
     n_kept = len(candidates) - len(removed)
     pairs_hit = {
         tuple(sorted((gene_id, partner)))
@@ -383,7 +391,7 @@ def run_sample(downstream, prefix, args):
     note = (
         f"{STAMP}\n"
         "短片段筛选没有另建一套注释，位点编号不重排。\n"
-        f"候选同时满足：high_confidence；没有表达支持；最终最长蛋白与 ZH13 v3、Wm82 a6 中相似度 >= {args.min_pident:g} 的蛋白比对时，"
+        f"候选同时满足：conserved_HC；没有表达支持；最终最长蛋白与 ZH13 v3、Wm82 a6 中相似度 >= {args.min_pident:g} 的蛋白比对时，"
         f"同一参考蛋白上合并后的覆盖都低于 {args.max_cov:g}；"
         f"最高 bitscore 命中的 ZH13 v3 基因在本基因组已有覆盖 >= {args.full_cov:g} 的完整拷贝。\n"
         "候选和完整拷贝的位置先按两侧最近的锚定基因换算到 ZH13 v3 坐标（锚定基因的最高命中相似度 >= "
@@ -394,18 +402,21 @@ def run_sample(downstream, prefix, args):
         f"比对文件在 05_diamond/{prefix}.final_longest.vs_*.tsv。全部候选及处理结果在 final.short_fragment_qc.tsv，排除的基因同时记在 final.id_map.tsv。\n"
         f"候选 {len(candidates)} 个，同位点保留 {n_kept} 个。\n"
         f"其中 {len(pairs_hit)} 对原保留的反义对有一侧被排除，保留的反义对由 {kept_pairs} 对减为 {kept_pairs - len(pairs_hit)} 对。\n"
-        f"本轮排除 {len(removed)} 个基因。处理后基因数 {n_genes}，其中 high_confidence {class_counts['high_confidence']}，"
-        f"expressed_zh13_below_50 {class_counts['expressed_zh13_below_50']}，"
-        f"homolog_unexpressed {class_counts['homolog_unexpressed']}。\n"
+        f"本轮排除 {len(removed)} 个基因。处理后基因数 {n_genes}，其中 conserved_HC {class_counts.get('conserved_HC', 0)}，"
+        f"alternative_homolog_HC {class_counts.get('alternative_homolog_HC', 0)}，"
+        f"transcript_supported_nonreference {class_counts.get('transcript_supported_nonreference', 0)}。\n"
     )
+    if args.report_only:
+        note += f"本轮为报告模式，建议排除 {proposed_removed} 个基因，没有修改 GFF 或 FASTA。\n"
     if not criteria.endswith("\n"):
         criteria += "\n"
     with open(criteria_path, "w") as handle:
         handle.write(criteria + "\n" + note)
     print(
         f"{prefix}\tcandidates={len(candidates)}\tkept={n_kept}\tremoved={len(removed)}\tantisense_pairs_hit={len(pairs_hit)}\tgenes={n_genes}\t"
-        f"hc={class_counts['high_confidence']}\tbelow={class_counts['expressed_zh13_below_50']}\t"
-        f"homolog={class_counts['homolog_unexpressed']}",
+        f"conserved={class_counts.get('conserved_HC', 0)}\t"
+        f"alternative={class_counts.get('alternative_homolog_HC', 0)}\t"
+        f"transcript={class_counts.get('transcript_supported_nonreference', 0)}",
         flush=True,
     )
 
@@ -423,6 +434,7 @@ def main():
     parser.add_argument("--full-cov", type=float, default=0.8)
     parser.add_argument("--anchor-pident", type=float, default=98)
     parser.add_argument("--anchor-cov", type=float, default=0.9)
+    parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
     if args.all:
         root = "/tiandata2/zzh/sjy_assembly"

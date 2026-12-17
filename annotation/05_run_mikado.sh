@@ -84,10 +84,16 @@ for SAMPLE in "${SAMPLES[@]}"; do
             require_bin gmap_build "annot_gmap"
             require_bin gmap "annot_gmap"
             idx="${outdir}/gmap_idx"
+            idx_stamp="${idx}/${sp}.genome_sha256"
+            genome_sha="$(sha256sum "$genome" | awk '{print $1}')"
             mkdir -p "$idx"
-            if [[ ! -d "${idx}/${sp}" ]]; then
+            if [[ "$FORCE_RERUN" == "1" || ! -d "${idx}/${sp}" || ! -s "$idx_stamp" || "$(cat "$idx_stamp")" != "$genome_sha" ]]; then
                 log "gmap_build $sp"
+                rm -rf "${idx}/${sp}"
                 gmap_build -D "$idx" -d "$sp" "$genome" >"${outdir}/${sp}.gmap_build.log" 2>&1
+                printf '%s\n' "$genome_sha" >"$idx_stamp"
+            else
+                log "GMAP 索引与当前基因组一致，复用：${idx}/${sp}"
             fi
             log "GMAP Trinity -> $tr_gff"
             gmap -D "$idx" -d "$sp" -f 2 -n 1 -t "$THREADS" --nofails \

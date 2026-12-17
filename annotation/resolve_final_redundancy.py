@@ -81,6 +81,21 @@ def fully_contained(short, long):
     return short_len > 0 and short_len < interval_len(long) and overlap_len(short, long) == short_len
 
 
+CORR_HEADER = (
+    "gene_id\taction\tkept_gene_id\tminiprot_id\tzh13_id\t"
+    "old_start\told_end\tnew_start\tnew_end\told_aa\tnew_aa\t"
+    "old_protein\tnew_protein\treason\n"
+)
+MAP_HEADER = "old_id\tnew_id\tid_type\taction\n"
+
+
+def ensure_header(path, header):
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        return
+    with open(path, "w") as handle:
+        handle.write(header)
+
+
 def load_table(path, columns):
     rows = {}
     with open(path) as handle:
@@ -217,7 +232,7 @@ def class_counts(path, removed):
     return counts
 
 
-def resolve(downstream, prefix, dry_run):
+def resolve(downstream, prefix, dry_run, apply_fragments=False):
     final_dir = os.path.join(downstream, "13_final")
     renamed = os.path.join(downstream, "12_renamed")
     gff_path = os.path.join(final_dir, f"{prefix}.final.gff3")
@@ -247,6 +262,9 @@ def resolve(downstream, prefix, dry_run):
         os.path.join(renamed, f"{prefix}.renamed.annotation.summary.tsv"),
         summary_cols,
     )
+    # 短模型修订默认只出报告，不会写出这两张表。没有修订记录时按空表继续。
+    ensure_header(os.path.join(final_dir, f"{prefix}.final.corrections.tsv"), CORR_HEADER)
+    ensure_header(os.path.join(final_dir, f"{prefix}.final.id_map.tsv"), MAP_HEADER)
     _corr_header, corrections = load_table(
         os.path.join(final_dir, f"{prefix}.final.corrections.tsv"),
         ["action", "zh13_id", "old_start", "old_end", "new_start", "new_end", "old_aa", "new_aa"],
@@ -264,6 +282,15 @@ def resolve(downstream, prefix, dry_run):
         for transcript in models[gene_id]["tx"].values():
             intervals.extend(transcript["cds"])
         return merge_intervals(intervals)
+
+    def structure_key(gene_id):
+        items = []
+        for transcript in models[gene_id]["tx"].values():
+            items.append((
+                tuple(sorted(transcript["exon"])),
+                tuple(sorted(transcript["cds"])),
+            ))
+        return tuple(sorted(items))
 
     def zh13_of(gene_id):
         return locus(summary.get(gene_id, {}).get("ZH13v3.0_mRNA_nuclear_20250729_pro_hit", "NA"))
@@ -305,7 +332,7 @@ def resolve(downstream, prefix, dry_run):
             continue
         for left_i, left in enumerate(group):
             for right in group[left_i + 1:]:
-                if overlap_len(cds_intervals(left), cds_intervals(right)) > 0:
+                if structure_key(left) == structure_key(right) and overlap_len(cds_intervals(left), cds_intervals(right)) > 0:
                     union(left, right)
     clusters = defaultdict(list)
     for group in buckets.values():
@@ -366,17 +393,10 @@ def resolve(downstream, prefix, dry_run):
             if not candidates:
                 continue
             kept = max(candidates, key=lambda gene_id: (len(keys[gene_id]), structure_score(gene_id)))
-            drop_merge[removed] = kept
-            gene = models[removed]["gene"]
-            merge_rows.append((
-                removed, kept, gene["chrom"], gene["strand"], gene["start"], gene["end"],
-                interval_len(cds_intervals(removed)),
-                max(len(seq) for seq in sequences_for(removed, prot_fa)),
-                zh13,
-                "yes" if expressed(removed) else "no",
-                structure_score(kept)[0],
-                structure_score(removed)[0],
-            ))
+            print(
+                f"[KEEP] {prefix}\t{removed}\tshorter overlapping CDS is kept; not treated as a redundant gene",
+                flush=True,
+            )
 
     renamed_header, renamed_blocks = load_gff_blocks(os.path.join(renamed, f"{prefix}.renamed.gff3"))
     renamed_models = {}
@@ -483,6 +503,8 @@ def resolve(downstream, prefix, dry_run):
                         drop_fragment[short] = long
             active.append((end, start, gene_id))
 
+    if not apply_fragments:
+        drop_fragment = {}
     removed = set(drop_merge) | set(drop_fragment)
     opposite = [
         gene_id for gene_id in removed
@@ -495,8 +517,9 @@ def resolve(downstream, prefix, dry_run):
     print(
         f"{prefix}\tmerge_removed={len(drop_merge)}\treverted={len(revert)}\t"
         f"fragment_removed={len(drop_fragment)}\tfragment_kept={sum(1 for row in fragment_rows if row[-1] == '保留_有表达')}\t"
-        f"genes={sum(counts.values())}\thigh={counts['high_confidence']}\t"
-        f"below50={counts['expressed_zh13_below_50']}\thomolog={counts['homolog_unexpressed']}",
+        f"genes={sum(counts.values())}\tconserved={counts.get('conserved_HC', 0)}\t"
+        f"alternative={counts.get('alternative_homolog_HC', 0)}\t"
+        f"transcript={counts.get('transcript_supported_nonreference', 0)}",
         flush=True,
     )
     for row in merge_rows:
@@ -672,9 +695,9 @@ def resolve(downstream, prefix, dry_run):
         f"本轮排除 {len(drop_fragment)} 个基因。有表达支持的同类模型保留。\n"
         "反义链重叠留给后续筛选，这一步不删除。内含子嵌套，以及外显子结构不同且有独立表达证据的同链重叠，不在这一步删除。位点编号不重排。\n"
         "对应关系记在 final.redundant_merged.tsv、final.extension_conflict.tsv、final.nested_fragment.tsv 和 final.id_map.tsv。\n"
-        f"处理后基因数 {sum(counts.values())}，其中 high_confidence {counts['high_confidence']}，"
-        f"expressed_zh13_below_50 {counts['expressed_zh13_below_50']}，"
-        f"homolog_unexpressed {counts['homolog_unexpressed']}。\n"
+        f"处理后基因数 {sum(counts.values())}，其中 conserved_HC {counts.get('conserved_HC', 0)}，"
+        f"alternative_homolog_HC {counts.get('alternative_homolog_HC', 0)}，"
+        f"transcript_supported_nonreference {counts.get('transcript_supported_nonreference', 0)}。\n"
     )
     with open(criteria_path + ".resolve.tmp", "w") as handle:
         handle.write(criteria)
@@ -727,8 +750,9 @@ def main():
     parser.add_argument("--downstream", required=True)
     parser.add_argument("--prefix", required=True)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--apply-fragments", action="store_true")
     args = parser.parse_args()
-    resolve(args.downstream, args.prefix, args.dry_run)
+    resolve(args.downstream, args.prefix, args.dry_run, args.apply_fragments)
 
 
 if __name__ == "__main__":

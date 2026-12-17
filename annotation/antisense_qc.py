@@ -8,6 +8,7 @@ PREFIX.final.antisense_excluded.tsv and PREFIX.final.id_map.tsv.
 """
 
 import argparse
+import csv
 import os
 from collections import defaultdict
 
@@ -196,20 +197,27 @@ def evidence(gene_class, summary, gene_id):
     identities = [number(info.get(column)) for column in IDENTITY_COLUMNS]
     identities = [value for value in identities if value is not None]
     best = max(identities) if identities else None
-    reliable = row["class"] in ("high_confidence", "homolog_unexpressed")
-    if reliable and row["class"] == "high_confidence":
-        basis = "ZH13_v3"
-    elif reliable:
-        basis = row.get("support_ref", "NA")
+    flag = row.get("reliable_homology", "")
+    if flag in ("yes", "no"):
+        reliable = flag == "yes"
+        basis = row.get("homology_basis", "none")
     else:
-        basis = "none"
+        reliable = row["class"] in ("conserved_HC", "alternative_homolog_HC")
+        if reliable and row["class"] == "conserved_HC":
+            basis = "ZH13_v3"
+        elif reliable:
+            basis = row.get("support_ref", "NA")
+        else:
+            basis = "none"
     if reliable:
         coding = "RELIABLE"
     elif best is not None and best >= 50:
         coding = "PARTIAL"
     else:
         coding = "UNVERIFIED"
-    tpm = number(info.get("max_TPM")) or 0.0
+    tpm = number(row.get("retained_TPM"))
+    if tpm is None:
+        tpm = number(info.get("max_TPM")) or 0.0
     quantification = "AMBIGUOUS" if tpm >= 1 else "NO_EXPRESSION"
     return {
         "class": row["class"],
@@ -221,6 +229,7 @@ def evidence(gene_class, summary, gene_id):
         "tpm": f"{tpm:.4f}",
         "quantification": quantification,
         "identity_value": identity,
+        "expressed": row.get("expression_supported") == "yes",
     }
 
 
@@ -242,12 +251,13 @@ def classify(left, right, structure):
     unsupported = left if not left["reliable"] else right
     partner = right if unsupported is left else left
     if (
-        partner["class"] == "high_confidence"
+        partner.get("reliable")
         and unsupported["single_exon"]
         and not unsupported["reliable"]
+        and not unsupported.get("expressed")
     ):
         return "低或未确定", "排除"
-    return "其他", "排除"
+    return "其他", "待审核"
 
 
 def write_table(path, header, rows):
@@ -368,6 +378,8 @@ def exclusion_rows(pairs):
         chosen[gene_id].append((side_row, reason))
 
     for row in pairs:
+        if row.get("action") != "排除":
+            continue
         tier = row["evidence_tier"]
         if tier in ("较高", "中等至较高"):
             continue
@@ -403,10 +415,10 @@ def apply_exclusion(final, prefix, removed):
     for gene_id, records in removed.items():
         classes = {item[0]["gene_class"] for item in records}
         reasons = {item[1] for item in records}
-        if "high_confidence" in classes and not any(reason.startswith("其他：两侧对应同一个ZH13基因") for reason in reasons):
-            raise SystemExit(f"{prefix}: refusing to remove high_confidence gene {gene_id}")
-        if "homolog_unexpressed" in classes:
-            raise SystemExit(f"{prefix}: refusing to remove homolog_unexpressed gene {gene_id}")
+        if "conserved_HC" in classes and not any(reason.startswith("其他：两侧对应同一个ZH13基因") for reason in reasons):
+            raise SystemExit(f"{prefix}: refusing to remove conserved_HC gene {gene_id}")
+        if "alternative_homolog_HC" in classes:
+            raise SystemExit(f"{prefix}: refusing to remove alternative_homolog_HC gene {gene_id}")
 
     gff_tmp = gff_path + ".antisense.tmp"
     with open(gff_tmp, "w") as handle:
@@ -513,7 +525,7 @@ def apply_exclusion(final, prefix, removed):
     return counts, len(written)
 
 
-def run_sample(downstream, prefix, zh13):
+def run_sample(downstream, prefix, zh13, report_only=False):
     final = os.path.join(downstream, "13_final")
     criteria_path = os.path.join(final, f"{prefix}.final.criteria.txt")
     with open(criteria_path) as handle:
@@ -574,7 +586,7 @@ def run_sample(downstream, prefix, zh13):
                     info = looked[item["id"]]
                     sides.append((item, info))
                 sides.sort(key=lambda item: (
-                    item[1]["class"] != "high_confidence",
+                    item[1]["class"] != "conserved_HC",
                     not item[1]["reliable"],
                     item[0]["single_exon"],
                     -item[0]["cds_exons"],
@@ -692,7 +704,17 @@ def run_sample(downstream, prefix, zh13):
     write_table(os.path.join(final, f"{prefix}.final.antisense_pair_qc.tsv"), pair_header, pairs)
     write_table(os.path.join(final, f"{prefix}.final.antisense_model_qc.tsv"), model_header, models)
     write_table(os.path.join(final, f"{prefix}.final.antisense_excluded.tsv"), excluded_header, excluded)
-    class_counts, n_genes = apply_exclusion(final, prefix, removed)
+    proposed_removed = len(removed)
+    if report_only:
+        removed = {}
+        class_counts = defaultdict(int)
+        with open(os.path.join(final, f"{prefix}.final.gene_class.tsv")) as handle:
+            rows = list(csv.DictReader(handle, delimiter="\t"))
+        for row in rows:
+            class_counts[row["class"]] += 1
+        n_genes = len(rows)
+    else:
+        class_counts, n_genes = apply_exclusion(final, prefix, removed)
     kept_pairs = counts["较高"] + counts["中等至较高"]
     note = (
         f"{EXCLUSION_STAMP}\n"
@@ -707,10 +729,12 @@ def run_sample(downstream, prefix, zh13):
         "现有 Salmon 文库类型为非链特异性 IU，independent_strand_evidence=NO，TPM 不能作为反义转录证据。\n"
         f"排除前反义 CDS 重叠 {len(pairs)} 对：较高 {counts['较高']}，中等至较高 {counts['中等至较高']}，"
         f"低或未确定 {counts['低或未确定']}，其他 {counts['其他']}。保留 {kept_pairs} 对。\n"
-        f"本轮排除 {len(removed)} 个基因。处理后基因数 {n_genes}，其中 high_confidence {class_counts['high_confidence']}，"
-        f"expressed_zh13_below_50 {class_counts['expressed_zh13_below_50']}，"
-        f"homolog_unexpressed {class_counts['homolog_unexpressed']}。\n"
+        f"本轮排除 {len(removed)} 个基因。处理后基因数 {n_genes}，其中 conserved_HC {class_counts.get('conserved_HC', 0)}，"
+        f"alternative_homolog_HC {class_counts.get('alternative_homolog_HC', 0)}，"
+        f"transcript_supported_nonreference {class_counts.get('transcript_supported_nonreference', 0)}。\n"
     )
+    if report_only:
+        note += f"本轮为报告模式，建议排除 {proposed_removed} 个基因，没有修改 GFF 或 FASTA。\n"
     criteria = current_criteria
     if STAMP in criteria:
         criteria = criteria[:criteria.index(STAMP)].rstrip() + "\n"
@@ -722,8 +746,9 @@ def run_sample(downstream, prefix, zh13):
         f"{prefix}\tpairs={len(pairs)}\thigh={counts['较高']}\t"
         f"mid={counts['中等至较高']}\tlow={counts['低或未确定']}\t"
         f"other={counts['其他']}\tremoved={len(removed)}\tgenes={n_genes}\t"
-        f"hc={class_counts['high_confidence']}\tbelow={class_counts['expressed_zh13_below_50']}\t"
-        f"homolog={class_counts['homolog_unexpressed']}",
+        f"conserved={class_counts.get('conserved_HC', 0)}\t"
+        f"alternative={class_counts.get('alternative_homolog_HC', 0)}\t"
+        f"transcript={class_counts.get('transcript_supported_nonreference', 0)}",
         flush=True,
     )
 
@@ -734,6 +759,7 @@ def main():
     parser.add_argument("--prefix")
     parser.add_argument("--zh13-gff", default=ZH13_GFF)
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
     zh13 = load_zh13(args.zh13_gff)
     if args.all:
@@ -748,11 +774,11 @@ def main():
             ("TZX253", f"{root}/batch2/annot/TZX253_annotation_downstream"),
         ]
         for prefix, downstream in samples:
-            run_sample(downstream, prefix, zh13)
+            run_sample(downstream, prefix, zh13, args.report_only)
         return
     if not args.downstream or not args.prefix:
         parser.error("give --downstream and --prefix, or --all")
-    run_sample(args.downstream, args.prefix, zh13)
+    run_sample(args.downstream, args.prefix, zh13, args.report_only)
 
 
 if __name__ == "__main__":

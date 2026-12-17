@@ -2,7 +2,8 @@
 """Normalize annotation to a ZH13-like structural GFF3.
 
 Keeps: gene / mRNA / exon / CDS / five_prime_UTR / three_prime_UTR
-Drops: intron, start_codon, stop_codon, and extra attributes.
+Drops source intron, start_codon, stop_codon, and extra attributes.
+Writes a new intron between each pair of final exons of a transcript.
 Optional: nuclear-only (Chr01–Chr20) and minimum protein length.
 """
 
@@ -101,25 +102,27 @@ def revcomp(seq: str) -> str:
 
 
 def translate_cds(
-    genome: dict[str, str], chrom: str, strand: str, cds: list[tuple[int, int]]
+    genome: dict[str, str], chrom: str, strand: str, cds: list[tuple[int, int, int]]
 ) -> str | None:
+    """Translate a CDS. A length not divisible by 3, or a non-ACGT base, is not an ORF."""
     if chrom not in genome or not cds:
         return None
     seq = genome[chrom]
+    ordered = sorted(cds, key=lambda item: item[0], reverse=(strand == "-"))
     chunks = []
-    ordered = sorted(cds, reverse=(strand == "-"))
-    for s, e in ordered:
-        chunk = seq[s - 1 : e]
+    for start, end, _phase in ordered:
+        chunk = seq[start - 1 : end]
         if strand == "-":
             chunk = revcomp(chunk)
         chunks.append(chunk)
     nt = "".join(chunks).upper()
-    nt = re.sub(r"[^ACGT]", "N", nt)
-    cut = len(nt) - (len(nt) % 3)
-    if cut < 3:
+    phase = ordered[0][2]
+    if phase:
+        nt = nt[phase:]
+    if len(nt) < 3 or len(nt) % 3 != 0 or re.search(r"[^ACGT]", nt):
         return None
     aa = []
-    for i in range(0, cut, 3):
+    for i in range(0, len(nt), 3):
         aa.append(AA.get(nt[i : i + 3], "X"))
     prot = "".join(aa)
     if "*" in prot[:-1]:
@@ -153,20 +156,35 @@ def parse_gff_or_gtf(path: str) -> list[Feature]:
                 attrs = {"ID": tid, "Parent": gid}
                 ft = "mRNA"
             else:
-                tid = attrs.get("Parent") or attrs.get("transcript_id") or attrs.get("ID", "")
+                raw_parent = attrs.get("Parent") or attrs.get("transcript_id") or ""
+                parents = [item for item in raw_parent.split(",") if item]
+                if not parents and attrs.get("ID"):
+                    parents = [attrs["ID"]]
+                if not parents:
+                    raise SystemExit(f"[ERROR] feature has no Parent: {p[0]}:{p[3]}-{p[4]} {ft}")
                 if ft in UTR5:
                     ft = "five_prime_UTR"
                 elif ft in UTR3:
                     ft = "three_prime_UTR"
-                attrs = {"Parent": tid}
+                for parent in parents:
+                    child_attrs = {"Parent": parent}
+                    if attrs.get("ID") and len(parents) == 1:
+                        child_attrs["ID"] = attrs["ID"]
+                    feats.append(
+                        Feature(p[0], p[1], ft, int(p[3]), int(p[4]), p[5], p[6], p[7], child_attrs)
+                    )
+                continue
             feats.append(
                 Feature(p[0], p[1], ft, int(p[3]), int(p[4]), p[5], p[6], p[7], attrs)
             )
     return feats
 
 
+NUCLEAR_CHROMS = {f"Chr{i:02d}" for i in range(1, 21)}
+
+
 def is_nuclear(chrom: str) -> bool:
-    return bool(re.match(r"^Chr\d+$", chrom, re.I))
+    return chrom in NUCLEAR_CHROMS
 
 
 def rebuild(feats: list[Feature]) -> list[Feature]:
@@ -176,9 +194,18 @@ def rebuild(feats: list[Feature]) -> list[Feature]:
 
     for ft in feats:
         if ft.ftype == "gene":
-            genes[ft.attrs["ID"]] = ft
+            gid = ft.attrs["ID"]
+            if gid in genes:
+                raise SystemExit(f"[ERROR] duplicated gene ID: {gid}")
+            genes[gid] = ft
         elif ft.ftype == "mRNA":
-            mrnas[ft.attrs["ID"]] = ft
+            tid = ft.attrs["ID"]
+            if tid in mrnas:
+                raise SystemExit(f"[ERROR] duplicated mRNA ID: {tid}")
+            parent = ft.attrs.get("Parent", "")
+            if "," in parent:
+                raise SystemExit(f"[ERROR] mRNA has multiple Parent values: {tid}")
+            mrnas[tid] = ft
         else:
             kids[ft.attrs.get("Parent", "")].append(ft)
 
@@ -195,6 +222,17 @@ def rebuild(feats: list[Feature]) -> list[Feature]:
                 )
                 c.attrs["ID"] = f"{tid}.{suffix}{j}"
             c.attrs["Parent"] = tid
+        exons = sorted((c for c in child if c.ftype == "exon"), key=lambda x: (x.start, x.end))
+        n_intron = 0
+        for left, right in zip(exons, exons[1:]):
+            if right.start <= left.end + 1:
+                continue
+            n_intron += 1
+            child.append(Feature(
+                mf.chrom, mf.source, "intron", left.end + 1, right.start - 1,
+                ".", mf.strand, ".",
+                {"ID": f"{tid}.intron{n_intron}", "Parent": tid},
+            ))
         mf.start = min(c.start for c in child)
         mf.end = max(c.end for c in child)
         if gid not in genes:
@@ -253,7 +291,8 @@ def filter_min_aa(feats: list[Feature], genome: dict[str, str], min_aa: int) -> 
         if ft.ftype == "mRNA":
             tx_meta[ft.attrs["ID"]] = ft
         elif ft.ftype == "CDS":
-            cds_by_tx[ft.attrs.get("Parent", "")].append((ft.start, ft.end))
+            phase = int(ft.phase) if ft.phase in {"0", "1", "2"} else 0
+            cds_by_tx[ft.attrs.get("Parent", "")].append((ft.start, ft.end, phase))
     keep_tx = set()
     for tid, cds in cds_by_tx.items():
         mf = tx_meta.get(tid)

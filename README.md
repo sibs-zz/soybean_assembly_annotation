@@ -39,11 +39,12 @@ flowchart TD
     N04["04 StringTie + Trinity-GG"]
     N05["05 Mikado"]
     N06["06 PASA align"]
+    N06b["06b Helixer"]
     N07["07 EVM"]
     N08["08 PASA UTR update"]
     N09["09 Functional annotation + rename"]
-    N10["10 Final set: repair, redundancy, antisense, fragments, BUSCO"]
-    N11["11 Functional table for the final set"]
+    N10["10 Final protein-coding set"]
+    N11["11 Functional table + final Salmon"]
   end
 
   HiFi --> A01
@@ -56,18 +57,19 @@ flowchart TD
   A07 --> N01 --> N02 --> N03
   RNA --> N02
   N02 --> N04 --> N05 --> N06 --> N07 --> N08 --> N09 --> N10 --> N11
+  N06b --> N07
   N03 --> N07
 ```
 
-**Publication gene set** is `13_final/` after step 10, not the step-09 high-confidence subset. Three disjoint classes share Chr01–Chr20, confidence ≥ medium and TE overlap ≤ 0.5:
+**Publication gene set** is `13_final/` after step 10, not the step-09 high-confidence subset. Three disjoint classes are kept on Chr01–Chr20. A qualifying homology hit needs identity ≥ 50, query and subject coverage ≥ 0.5, and E-value ≤ 1e-5. CDS TE coverage above 0.5 does not remove a gene that has such a hit; the gene is kept and flagged. Gene-span TE overlap is not a hard filter.
 
-| Class | Extra rule |
-|-------|------------|
-| `high_confidence` | ZH13 v3 identity ≥ 50%; expression not required |
-| `expressed_zh13_below_50` | Expressed, ZH13 v3 identity < 50%; not rewritten from a full ZH13 protein |
-| `homolog_unexpressed` | Unexpressed, ZH13 v3 identity < 50%, plus a best soybean-proteome hit at ≥ 50% identity and ≥ 50% coverage both ways |
+| Class | Rule |
+|-------|------|
+| `conserved_HC` | Best qualifying ZH13 v3 hit; expression not required |
+| `alternative_homolog_HC` | ZH13 v3 has no qualifying hit; another soybean reference does |
+| `transcript_supported_nonreference` | No qualifying homology, retained-transcript TPM sum ≥ 1, and CDS TE coverage ≤ 0.5. This class is a candidate, not a gene confirmed by TPM alone |
 
-Step 10 repairs short high-confidence models, removes same-strand duplicates and fragments, keeps an antisense CDS overlap only when both genes have reliable homology, removes unexpressed partial copies of genes that already have a full-length copy, then runs protein BUSCO. Locus IDs are not renumbered. Step 11 writes the gene functional table for that final set. `12_renamed/` keeps the renamed models and the drop list.
+Short-model repair, antisense exclusion, and short-fragment exclusion write reports by default and do not change `13_final` unless the corresponding apply flag is set to 1. Locus IDs are not renumbered. Step 11 writes the functional table and a final Salmon quantification. That quantification is not fed back into the classes. `12_renamed/` keeps every renamed gene, including those later left out of `13_final`.
 
 ---
 
@@ -146,6 +148,7 @@ bash 03_run_BRAKER3.sh
 SAMPLE=KD35_primary THREADS=16 bash 04_run_transcripts.sh
 SAMPLE=KD35_primary THREADS=16 bash 05_run_mikado.sh
 SAMPLE=KD35_primary THREADS=16 bash 06_run_pasa_align.sh
+SAMPLE=KD35_primary HELIXER_GPU=0 bash 06b_run_helixer.sh
 SAMPLE=KD35_primary THREADS=16 bash 07_run_evm.sh
 SAMPLE=KD35_primary THREADS=16 bash 08_run_pasa_update.sh
 SAMPLE=KD35_primary THREADS=16 bash 09_run_polish.sh
@@ -153,7 +156,7 @@ bash 10_final_anno.sh
 bash 11_final_function.sh
 ```
 
-The second batch (BZ, DY11, TH2, TZX1998, TZX253) was assembled with `assembly/batch2/` (`01_prep_hifi_hic.sh` first; HiFi and Hi-C named `<cultivar>_hifi.fq.gz` and `<cultivar>_hic_{1,2}.fq.gz`). These drivers share the Python helpers in `assembly/`. DY11 and TH2 also ran `assembly/06_gap_telo_final_fix.sh` after step 06. Annotation 01–09 for that batch used the scripts in `annotation/` with the five cultivars in `SAMPLES` and `ROOT` set to the batch directory.
+The second batch (BZ, DY11, TH2, TZX1998, TZX253) was assembled with `assembly/batch2/` (`01_prep_hifi_hic.sh` first; HiFi and Hi-C named `<cultivar>_hifi.fq.gz` and `<cultivar>_hic_{1,2}.fq.gz`). These drivers share the Python helpers in `assembly/`. DY11 and TH2 also ran `assembly/06_gap_telo_final_fix.sh` after step 06. The same annotation scripts are kept for that batch with `SAMPLES` set to the five cultivars, `ROOT` set to the batch directory, and `RNA_DIR` left on the shared RNA directory. `samples.tsv` is the genome source: column 2 is the FASTA, column 3 is its sha256, and column 7 is the annotation output directory. A `PENDING` sha256 refuses to start.
 
 Single-sample override: `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`. Steps 10 and 11 use the cultivar prefix, not the `_primary` assembly name: `SAMPLE=KD35 bash 10_final_anno.sh`. Skip the step-10 BUSCO with `RUN_BUSCO_FINAL=0`. Rerun step 11 after any rerun of step 10.
 
@@ -179,15 +182,16 @@ Step 09 writes ZH13-style locus IDs (`KD35_01G000100.m1`) under `12_renamed/`. T
 
 Step 10 (`10_final_anno.sh`, helpers `curate_final_models.py`, `resolve_final_redundancy.py`, `antisense_qc.py`, and `short_fragment_filter.py`) reads `12_renamed` and writes one gene set to `13_final/`:
 
-1. Drop an abnormal ORF again. A CDS whose length is not divisible by 3 removes the whole gene. A transcript with no CDS, no ATG, an internal stop, or no terminal stop is removed. Gene IDs already on the step-09 drop list cannot return. Locus IDs are not renumbered.
-2. Keep three disjoint nuclear classes (Chr01–Chr20, confidence at least medium, TE overlap ≤ 0.5):
-   - `high_confidence`: ZH13 v3 identity ≥ 50; expression not required
-   - `expressed_zh13_below_50`: expression supported and ZH13 v3 identity < 50
-   - `homolog_unexpressed`: no expression, ZH13 v3 identity < 50, and at least one soybean reference whose own best DIAMOND hit has identity ≥ 50, query coverage ≥ 50%, subject coverage ≥ 50%, and E-value ≤ 1e-5
-3. Revise short high-confidence models in place when a same-locus miniprot alignment recovers at least 80% of the ZH13 protein without a frameshift or in-frame stop. The new CDS must start with ATG, end with a stop, have a length divisible by 3, and contain no internal stop. A model that fails any of those checks is left unchanged. Two new same-strand CDS that overlap by at least 200 bp are both left unchanged. `expressed_zh13_below_50` is not rewritten from a ZH13 protein.
-4. On that same `13_final` directory, merge gene IDs that share one CDS and one protein, keep the ID with the UTR transcripts, and drop a same-strand gene when every CDS coordinate set is already a transcript of another gene at the same ZH13 locus. Do not add that gene as an isoform. Restore an extension whose new CDS overlaps another extension, and drop an unexpressed same-strand fragment whose protein is a continuous piece of a longer gene at the same ZH13 locus.
-5. Keep an opposite-strand CDS overlap only when both genes have reliable homology. Drop a single-exon antisense model that lacks that support, and drop the remaining antisense pairs that do not fall into the two retained groups. Removed IDs are listed in `*.final.antisense_excluded.tsv`.
-6. Align the longest final protein of each gene to ZH13 v3 and Wm82 a6. Drop an unexpressed `high_confidence` gene when no reference protein with identity ≥ 50 is covered by half or more and the same ZH13 gene already has a copy covered ≥ 80% in this genome. Positions of the candidate and of each full-length copy are converted to ZH13 v3 coordinates through the nearest anchor genes on each side (unique top ZH13 hit, identity ≥ 98, coverage ≥ 0.9), so a translocated segment is compared at its ZH13 locus. Keep the candidate when it maps to the chromosome of that ZH13 gene and closer to the ZH13 position than every full-length copy. All candidates and their outcome are listed in `*.final.short_fragment_qc.tsv`.
+1. Drop a transcript with no CDS, a non-ACGT base, a CDS length not divisible by 3, no ATG, an internal stop, no terminal stop, or a CDS that crosses a gap. The gene is removed only when no valid transcript remains. A gene is archived as partial, a putative pseudogene class, or gap-affected. The putative-pseudogene file is an annotation class, not a confirmed biological pseudogene. Gene IDs already on the step-09 drop list cannot return. Locus IDs are not renumbered. Gene bounds, introns, TE overlap, and the representative transcript are rewritten from the transcripts that remain.
+2. Keep three disjoint classes on Chr01–Chr20:
+   - `conserved_HC`: a qualifying ZH13 v3 hit
+   - `alternative_homolog_HC`: ZH13 v3 fails and another soybean reference passes
+   - `transcript_supported_nonreference`: no qualifying homology, retained-transcript TPM sum ≥ 1, and CDS TE coverage ≤ 0.5
+   A qualifying hit is identity ≥ 50, both coverages ≥ 0.5, and E-value ≤ 1e-5, then the highest bitscore. Expression is summed only for the gene that owns that transcript. Homology may be shared by identical protein sequences. A missing TE bed sends the gene to `uncertain_models.gff3`. High CDS TE with a qualifying hit is kept and flagged. High CDS TE without homology, or no homology and no expression, is archived beside `13_final` and is not part of the protein-coding set.
+3. Short-model repair (`CURATE_APPLY=0` by default) writes `*.final.curation_candidates.tsv` and does not overwrite models. When no model is overwritten, `*.final.corrections.tsv` and `*.final.id_map.tsv` are header-only.
+4. `resolve_final_redundancy.py` still merges same-strand genes that share identical exon and CDS coordinates. Sequence-identical genes at different coordinates are not merged. A shorter contained CDS is kept and recorded. Extensions are not reverted when the correction table is empty.
+5. Antisense QC (`ANTISENSE_APPLY=0`) and short-fragment QC (`SHORT_FRAGMENT_APPLY=0`) write their candidate tables and do not remove genes. Set the flag to 1 to apply those exclusions.
+6. Protein BUSCO uses the longest protein of each final gene.
 
 Use these `13_final` files for the gene count and for submission:
 
@@ -199,25 +203,22 @@ Use these `13_final` files for the gene count and for submission:
 - `*.final.gene_class.tsv`
 - `*.final.functional_annotation.tsv` (step 11)
 
-Step 11 (`11_final_function.sh`, helper `final_function_table.py`) writes one functional row per `13_final` gene. Removed and merged gene IDs do not appear. A transcript whose protein is identical to a step-09 protein reuses that protein's eggNOG, InterProScan, SwissProt, ZH13 v3 and Wm82 a6 results. A protein changed by extension or merge in step 10 is annotated again with the same tools and databases. TE overlap is recomputed for genes whose coordinates changed. Use this table instead of `12_renamed/*.renamed.gene_functional_annotation.tsv`.
+Step 11 (`11_final_function.sh`, helper `final_function_table.py`) writes one functional row per `13_final` gene. A transcript whose protein is identical to a step-09 protein reuses that protein's eggNOG, InterProScan, SwissProt, ZH13 v3 and Wm82 a6 results. A protein changed in step 10 is annotated again. The two samples can share one run so the eggNOG database is scanned once. Salmon is then run again on the final transcripts plus competitive transcripts (partial, putative pseudogene, gap, uncertain, TE-related, unplaced, and noncoding models) and the genome as decoys. `*.final.salmon.tsv` sums only the official genes. Genes whose step-10 expression flag disagrees with this quantification are listed in `*.expression_class_disagreement.tsv` and their class is left unchanged. Use the step-11 table instead of `12_renamed/*.renamed.gene_functional_annotation.tsv`.
 
-`*.final.corrections.tsv` stores every reviewed short model, including the old and new protein when a model was overwritten. `*.final.id_map.tsv` stores gene or transcript IDs that changed. `*.final.criteria.txt` states the filters. BUSCO protein mode on the longest protein per gene is copied to `*.final.busco.short_summary.txt`.
+`*.final.criteria.txt` states the filters. BUSCO protein mode on the longest protein per gene is copied to `*.final.busco.short_summary.txt`.
 
 Repeat annotation stays in `12_renamed/*.renamed.repeat.gff3.gz`. TE IDs are not rewritten as gene loci. Do not report gene numbers from the full `12_renamed` GFF or from `11_publication/`.
 
-### Gene counts in this run
+### Gene counts
 
-Protein BUSCO is embryophyta_odb10, longest protein per gene, after the step-10 filters.
+Protein BUSCO is embryophyta_odb10, longest protein per gene. KD35 and N2L below are the v2 set finished on 2026-12-17. Formal EVM weights are BRAKER 4, Helixer 4, Mikado 7, miniprot 8, and PASA 10. AUGUSTUS and GeneMark stay in the BRAKER directory and are not separate EVM evidence.
 
-| Cultivar | Genes | high_confidence | expressed_zh13_below_50 | homolog_unexpressed | BUSCO complete |
-|----------|------:|----------------:|------------------------:|--------------------:|----------------|
-| KD35 | 55,848 | 53,093 | 932 | 1,823 | C:97.2% |
-| N2L | 53,857 | 51,515 | 800 | 1,542 | C:96.9% |
-| BZ | 54,837 | 52,160 | 983 | 1,694 | C:96.8% |
-| DY11 | 54,189 | 51,599 | 931 | 1,659 | C:97.2% |
-| TH2 | 54,751 | 52,153 | 971 | 1,627 | C:97.5% |
-| TZX1998 | 54,153 | 51,670 | 927 | 1,556 | C:96.6% |
-| TZX253 | 56,173 | 53,589 | 876 | 1,708 | C:96.4% |
+| Cultivar | Genes | conserved_HC | alternative_homolog_HC | transcript_supported_nonreference | Transcripts | BUSCO complete |
+|----------|------:|-------------:|-----------------------:|----------------------------------:|------------:|----------------|
+| KD35 | 52,693 | 46,901 | 3,684 | 2,108 | 121,956 | C:99.5% (missing 2) |
+| N2L | 51,476 | 46,261 | 3,249 | 1,966 | 117,558 | C:99.5% (missing 3) |
+
+BZ, DY11, TH2, TZX1998, and TZX253 have not been rerun with this v2 pipeline. Their earlier counts were BZ 54,837, DY11 54,189, TH2 54,751, TZX1998 54,153, and TZX253 56,173 genes under the previous class names.
 
 Each assembly has 20 chromosomes and no N on those chromosomes. quarTeT TeloExplorer (`-m 50`) calls telomere sequence at all 40 ends. Some terminal tracts have fewer than 50 copies in the outer 20 kb, and some sit tens to about 140 kb inside the tip. The right end of Chr13 in N2L and DY11 stops in the subtelomere; the existing ONT reads do not extend it, and the same reads will not add that telomere on a rerun.
 

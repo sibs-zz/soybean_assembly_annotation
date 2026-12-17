@@ -37,6 +37,7 @@ RNA_DIR="${ROOT}/rna_clean"
 THREADS="${THREADS:-64}"
 SORT_THREADS="${SORT_THREADS:-64}"
 FORCE_RERUN="${FORCE_RERUN:-0}"
+FILTER_SAMPLE="${SAMPLE:-}"
 # index | align | all | summary
 STAGE="${STAGE:-all}"
 
@@ -176,6 +177,7 @@ log "SUMMARY_TSV=$SUMMARY_TSV"
 case "$STAGE" in
     index|align|all)
         for SAMPLE in "${SAMPLES[@]}"; do
+            [[ -z "$FILTER_SAMPLE" || "$SAMPLE" == "$FILTER_SAMPLE" ]] || continue
             log "============================================================"
             log "样本：$SAMPLE"
             log "============================================================"

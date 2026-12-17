@@ -71,6 +71,8 @@ subcluster_builder.dbi:-m=50
 EOF
 
     log "PASA align/assemble -> $outdir  （-t 已含 StringTie，不用 --trans_gtf）"
+    stamp="${outdir}/.pasa_align_started"
+    : >"$stamp"
     pasa_cmd=(
         Launch_PASA_pipeline.pl
         -c "$align_conf"
@@ -87,12 +89,14 @@ EOF
         "${pasa_cmd[@]}"
     ) >>"${outdir}/${sp}.pasa_align.log" 2>&1
 
-    # 收集 assemblies gff
-    found=$(find "$outdir" -name '*pasa_assemblies*.gff3' | head -1 || true)
+    # 只收这次启动之后写出的 assemblies，按修改时间取最新一份。
+    found=$(find "$outdir" -name '*pasa_assemblies*.gff3' -type f -newer "$stamp" \
+        -printf '%T@\t%p\n' 2>/dev/null | sort -n | tail -1 | cut -f2- || true)
     if [[ -z "${found:-}" ]]; then
-        found=$(find "$outdir" -name '*assemblies*.gff3' | head -1 || true)
+        found=$(find "$outdir" -name '*assemblies.gff3' -type f -newer "$stamp" \
+            -printf '%T@\t%p\n' 2>/dev/null | sort -n | tail -1 | cut -f2- || true)
     fi
-    [[ -s "${found:-}" ]] || die "PASA 未产出 assemblies GFF3：见 ${outdir}/${sp}.pasa_align.log"
+    [[ -s "${found:-}" ]] || die "PASA 未产出本次的 assemblies GFF3：见 ${outdir}/${sp}.pasa_align.log"
     cp "$found" "$done_gff"
     log "完成 $SAMPLE  $done_gff"
 done

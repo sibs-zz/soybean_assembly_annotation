@@ -23,11 +23,13 @@ set -euo pipefail
 
 SAMPLES=(
     "KD35_primary"
-#    "N2L_primary"
+    "N2L_primary"
 )
 
 ROOT="/tiandata2/zzh/sjy_assembly"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+source "${SCRIPT_DIR}/annot_common.sh"
 
 THREADS="${THREADS:-32}"
 RM_THREADS="${RM_THREADS:-64}"
@@ -50,13 +52,7 @@ log() { echo "[$(timestamp)] $*"; }
 die() { echo "[$(timestamp)] ERROR: $*" >&2; exit 1; }
 
 resolve_chr_fa() {
-    local sample="$1"
-    local fa07="${ROOT}/07_polish_rename/${sample}/03_final/${sample}_Chr.fa"
-    if [[ -s "$fa07" ]]; then
-        echo "$fa07"
-        return 0
-    fi
-    echo ""
+    resolve_genome "$1"
 }
 
 link_chr_fa() {
