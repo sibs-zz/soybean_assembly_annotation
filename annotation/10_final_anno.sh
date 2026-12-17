@@ -1085,8 +1085,8 @@ PY
         --threads "$CURATE_THREADS" \
         "${fragment_args[@]}"
     log "correct CDS phase: ${prefix}"
-    python3 "${SCRIPT_DIR}/fix_cds_phase.py" "${down}/13_final/${prefix}".*.gff3
-    python3 "${SCRIPT_DIR}/fix_cds_phase.py" --check "${down}/13_final/${prefix}.final.gff3"
+    python3 "${SCRIPT_DIR}/fix_cds_phase.py" "${down}/13_final/${prefix}.final.gff3"
+    python3 "${SCRIPT_DIR}/fix_cds_phase.py" --check --strict "${down}/13_final/${prefix}.final.gff3"
     log "UTR completeness and retention: ${prefix}"
     python3 "${SCRIPT_DIR}/utr_qc.py" \
         --renamed "${down}/12_renamed/${prefix}.renamed.gff3" \

@@ -6,8 +6,8 @@ start of this CDS fragment to the next codon. PASA writes the running
 remainder (cumulative length mod 3) instead, which swaps 1 and 2.
 
 A transcript whose CDS length is not divisible by 3 is left unchanged.
-A CDS line with several parents is split when those transcripts need
-different phase values.
+A CDS line with several parents is split only when those transcripts need
+different phase values. Every parent is kept, including an incomplete one.
 """
 
 from __future__ import annotations
@@ -100,18 +100,25 @@ def correct_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
             continue
         attr = parse_attr(row[8])
         parents = [item for item in attr.get("Parent", "").split(",") if item]
-        wanted = [(parent, phase_at[(index, parent)]) for parent in parents if (index, parent) in phase_at]
-        if len(wanted) <= 1:
-            if wanted and row[7] != wanted[0][1]:
-                row[7] = wanted[0][1]
+        # An incomplete transcript is absent from phase_at. Keep its Parent and
+        # its original phase instead of dropping it when the line is split.
+        assigned = []
+        for parent in parents:
+            if (index, parent) in phase_at:
+                assigned.append((parent, phase_at[(index, parent)]))
+            else:
+                assigned.append((parent, row[7]))
+        if not assigned:
             out.append("\t".join(row) + "\n")
             continue
-        phases = {phase for _parent, phase in wanted}
-        if len(phases) == 1 and row[7] == next(iter(phases)):
+        phases = {phase for _parent, phase in assigned}
+        if len(phases) == 1:
+            if row[7] != next(iter(phases)):
+                row[7] = next(iter(phases))
             out.append("\t".join(row) + "\n")
             continue
         stats["split"] += 1
-        for parent, phase in wanted:
+        for parent, phase in assigned:
             piece = row[:]
             piece[7] = phase
             piece_attr = dict(attr)
@@ -123,20 +130,51 @@ def correct_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
     return out, stats
 
 
-def correct_file(path: str, check_only: bool) -> dict[str, int]:
+def structural_problems(lines: list[str]) -> dict[str, int]:
+    """Problems a publication GFF must not contain."""
+    strand_of: dict[str, str] = {}
+    parents_seen: dict[str, str] = {}
+    missing = strand_bad = no_parent = 0
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) < 9:
+            continue
+        attr = parse_attr(parts[8])
+        if parts[2] in ("mRNA", "transcript") and attr.get("ID"):
+            strand_of[attr["ID"]] = parts[6]
+        elif parts[2] == "CDS":
+            parents = [item for item in attr.get("Parent", "").split(",") if item]
+            if not parents:
+                no_parent += 1
+                continue
+            for parent in parents:
+                parents_seen[parent] = parts[6]
+    for parent, cds_strand in parents_seen.items():
+        if parent not in strand_of:
+            missing += 1
+        elif strand_of[parent] != cds_strand:
+            strand_bad += 1
+    return {"missing_parent": missing, "strand_conflict": strand_bad, "cds_without_parent": no_parent}
+
+
+def correct_file(path: str, check_only: bool, strict: bool) -> dict[str, int]:
     with open(path) as handle:
         lines = handle.readlines()
     new_lines, stats = correct_lines(lines)
+    problems = structural_problems(lines)
+    stats.update(problems)
     if not check_only and (stats["changed_cds"] or stats["split"]):
         directory = os.path.dirname(path) or "."
         fd, tmp = tempfile.mkstemp(prefix=".phase.", dir=directory)
         with os.fdopen(fd, "w") as handle:
             handle.writelines(new_lines)
         os.replace(tmp, path)
-    if check_only and (stats["changed_cds"] or stats["split"]):
-        stats["failed"] = 1
-    else:
-        stats["failed"] = 0
+    failed = bool(stats["changed_cds"] or stats["split"]) if check_only else False
+    if strict and (stats["partial"] or problems["missing_parent"] or problems["strand_conflict"] or problems["cds_without_parent"]):
+        failed = True
+    stats["failed"] = int(failed)
     return stats
 
 
@@ -144,13 +182,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("gff", nargs="+")
     parser.add_argument("--check", action="store_true", help="do not write; exit 1 if a complete CDS phase is wrong")
+    parser.add_argument("--strict", action="store_true", help="also fail if any CDS is incomplete, parentless, or on the wrong strand")
     args = parser.parse_args()
     failed = 0
     for path in args.gff:
-        stats = correct_file(path, args.check)
+        stats = correct_file(path, args.check, args.strict)
         print(
             f"{path}\ttranscripts={stats['transcripts']}\tchanged_transcripts={stats['changed_transcripts']}\t"
-            f"changed_cds={stats['changed_cds']}\tpartial_unchanged={stats['partial']}\tsplit={stats['split']}",
+            f"changed_cds={stats['changed_cds']}\tpartial_unchanged={stats['partial']}\tsplit={stats['split']}\t"
+            f"missing_parent={stats['missing_parent']}\tstrand_conflict={stats['strand_conflict']}",
             flush=True,
         )
         failed += stats["failed"]
