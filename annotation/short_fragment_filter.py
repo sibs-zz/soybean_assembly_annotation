@@ -50,8 +50,10 @@ def load_zh13_positions(path):
     positions = {}
     with open(path) as handle:
         for line in handle:
+            if not line.strip() or line[0] == "#":
+                continue
             parts = line.rstrip("\n").split("\t")
-            if len(parts) >= 9 and parts[2] == "gene":
+            if len(parts) >= 9 and parts[2] == "gene" and parts[3].isdigit():
                 positions[attr(parts[8])["ID"]] = (parts[0], int(parts[3]))
     return positions
 
