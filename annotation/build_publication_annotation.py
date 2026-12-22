@@ -12,7 +12,7 @@ from collections import defaultdict
 TX_SUFFIX = re.compile(r"\.[tm]\d+")
 NUC_RE = re.compile(r"^Chr(0[1-9]|1[0-9]|20)$", re.I)
 ZH13_IDENT_KEYS = (
-    "ZH13v3.0_mRNA_nuclear_20250729_pro_identity",
+    "GmaxZH13_v3.0_nuclear_pro_identity",
     "ZH13_identity",
 )
 

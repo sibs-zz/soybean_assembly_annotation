@@ -68,7 +68,7 @@ FINAL_MIN_PIDENT="${FINAL_MIN_PIDENT:-50}"
 FINAL_MIN_COV="${FINAL_MIN_COV:-0.5}"
 FINAL_MAX_EVALUE="${FINAL_MAX_EVALUE:-1e-5}"
 MINIPROT="${MINIPROT:-/home/zzh/anaconda3/envs/aligner/bin/miniprot}"
-ZH13_FASTA="${ZH13_FASTA:-/home/zzh/ref/blastdb/prot/ZH13v3.0_mRNA_nuclear_20250729_pro.fasta}"
+ZH13_FASTA="${ZH13_FASTA:-/home/zzh/ref/blastdb/prot/GmaxZH13_v3.0_nuclear_pro.fasta}"
 CURATE_THREADS="${CURATE_THREADS:-16}"
 CURATE_APPLY="${CURATE_APPLY:-0}"
 REDUNDANCY_APPLY_FRAGMENTS="${REDUNDANCY_APPLY_FRAGMENTS:-0}"
@@ -165,7 +165,7 @@ PY
 
 REF_PROT_FASTAS=(
     "/home/zzh/ref/blastdb/prot/ZH13.v2.prot.fasta"
-    "/home/zzh/ref/blastdb/prot/ZH13v3.0_mRNA_nuclear_20250729_pro.fasta"
+    "/home/zzh/ref/blastdb/prot/GmaxZH13_v3.0_nuclear_pro.fasta"
     "/home/zzh/ref/blastdb/prot/Wm82.a2.v1.prot.fasta"
     "/home/zzh/ref/blastdb/prot/glyma.Wm82.gnm4.ann1.T8TQ.protein.faa"
     "/home/zzh/ref/blastdb/prot/glyma.Wm82.gnm6.ann1.PKSW.protein.faa"
@@ -219,7 +219,7 @@ map_path = os.path.join(renamed, f"{prefix}.gene_id_mapping.tsv")
 query_pep = os.path.join(down, "02_sequences", f"{prefix}.protein.fa")
 drop_tsv = os.path.join(renamed, f"{prefix}.dropped.tsv")
 drop_list = os.path.join(renamed, f"{prefix}.dropped_cds_nonmod3.genes.list")
-zkey = "ZH13v3.0_mRNA_nuclear_20250729_pro_identity"
+zkey = "GmaxZH13_v3.0_nuclear_pro_identity"
 tx_suffix = re.compile(r"\.[tm]\d+$")
 nuc_re = re.compile(r"^Chr(0[1-9]|1[0-9]|20)$")
 stop_codons = {"TAA", "TAG", "TGA"}
@@ -564,7 +564,7 @@ for gid in eligible:
 zh13_label = None
 for fasta in ref_fastas:
     label = ref_label(fasta)
-    if label.startswith("ZH13v3"):
+    if label.startswith("GmaxZH13_v3") or label.startswith("ZH13v3"):
         zh13_label = label
         break
 if zh13_label is None:

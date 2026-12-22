@@ -12,17 +12,17 @@ import csv
 import os
 from collections import defaultdict
 
-ZH13_GFF = "/home/zzh/ref/ZH13_v3/ZH13v3.0_mRNA_nuclear_20250729.gff3"
+ZH13_GFF = "/tiandata1/Soybean_genome_info/annotation/GmaxZH13_v3.0/GmaxZH13_v3.0.gff3"
 STAMP = "反义链质量评估已写入"
 EXCLUSION_STAMP = "反义链筛选已写入"
 IDENTITY_COLUMNS = (
     "ZH13.v2.prot_identity",
-    "ZH13v3.0_mRNA_nuclear_20250729_pro_identity",
+    "GmaxZH13_v3.0_nuclear_pro_identity",
     "Wm82.a2.v1.prot_identity",
     "glyma.Wm82.gnm4.ann1.T8TQ.protein_identity",
     "glyma.Wm82.gnm6.ann1.PKSW.protein_identity",
 )
-ZH13_HIT = "ZH13v3.0_mRNA_nuclear_20250729_pro_hit"
+ZH13_HIT = "GmaxZH13_v3.0_nuclear_pro_hit"
 
 
 def attr(text):

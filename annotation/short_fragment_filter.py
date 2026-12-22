@@ -22,7 +22,7 @@ from antisense_qc import ZH13_GFF, attr, gff_blocks, load_fasta, read_table, tra
 
 DIAMOND = "/home/zzh/anaconda3/envs/annp/bin/diamond"
 REFS = (
-    ("ZH13v3", "/tiandata2/zzh/tools/ref_diamond/ZH13v3.0_mRNA_nuclear_20250729_pro.dmnd"),
+    ("ZH13v3", "/tiandata2/zzh/tools/ref_diamond/GmaxZH13_v3.0_nuclear_pro.dmnd"),
     ("Wm82a6", "/tiandata2/zzh/tools/ref_diamond/glyma.Wm82.gnm6.ann1.PKSW.protein.dmnd"),
 )
 STAMP = "短片段筛选已写入"

@@ -23,8 +23,8 @@ EGGNOG_DATA = "/tiandata2/zzh/tools/eggnog-mapper-2.1.13/data"
 INTERPROSCAN = "/home/zzh/software/interproscan/interproscan-5.77-108.0/interproscan.sh"
 SWISSPROT_DMND = "/tiandata2/zzh/tools/uniprot_sprot.dmnd"
 REFS = (
-    ("ZH13v3", "ZH13v3.0_mRNA_nuclear_20250729_pro",
-     "/tiandata2/zzh/tools/ref_diamond/ZH13v3.0_mRNA_nuclear_20250729_pro.dmnd"),
+    ("ZH13v3", "GmaxZH13_v3.0_nuclear_pro",
+     "/tiandata2/zzh/tools/ref_diamond/GmaxZH13_v3.0_nuclear_pro.dmnd"),
     ("Wm82a6", "glyma.Wm82.gnm6.ann1.PKSW.protein",
      "/tiandata2/zzh/tools/ref_diamond/glyma.Wm82.gnm6.ann1.PKSW.protein.dmnd"),
 )

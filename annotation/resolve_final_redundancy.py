@@ -254,7 +254,7 @@ def resolve(downstream, prefix, dry_run, apply_fragments=False):
     prot_fa = load_fasta(os.path.join(final_dir, f"{prefix}.final.proteins.fa"))
     tx_fa = load_fasta(os.path.join(final_dir, f"{prefix}.final.transcripts.fa"))
     summary_cols = [
-        "ZH13v3.0_mRNA_nuclear_20250729_pro_hit",
+        "GmaxZH13_v3.0_nuclear_pro_hit",
         "expression_supported",
         "max_TPM",
     ]
@@ -293,7 +293,7 @@ def resolve(downstream, prefix, dry_run, apply_fragments=False):
         return tuple(sorted(items))
 
     def zh13_of(gene_id):
-        return locus(summary.get(gene_id, {}).get("ZH13v3.0_mRNA_nuclear_20250729_pro_hit", "NA"))
+        return locus(summary.get(gene_id, {}).get("GmaxZH13_v3.0_nuclear_pro_hit", "NA"))
 
     def expressed(gene_id):
         return summary.get(gene_id, {}).get("expression_supported", "no") == "yes"

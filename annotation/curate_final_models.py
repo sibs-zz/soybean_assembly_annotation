@@ -330,7 +330,7 @@ def load_hc(path):
 
 def load_zh13_hits(path):
     hits = {}
-    key = "ZH13v3.0_mRNA_nuclear_20250729_pro_hit"
+    key = "GmaxZH13_v3.0_nuclear_pro_hit"
     with open(path) as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
             hits[row["gene_id"]] = zh13_gene(row.get(key, ""))
@@ -342,7 +342,7 @@ def select_short(down, prefix, hc, zh13_len):
     mapping = load_mapping(os.path.join(renamed, f"{prefix}.gene_id_mapping.tsv"))
     query_len = fasta_lengths(os.path.join(down, "02_sequences", f"{prefix}.protein.fa"))
     diamond = os.path.join(
-        down, "05_diamond", f"{prefix}.vs_ZH13v3.0_mRNA_nuclear_20250729_pro.tsv"
+        down, "05_diamond", f"{prefix}.vs_GmaxZH13_v3.0_nuclear_pro.tsv"
     )
     if not os.path.isfile(diamond):
         fail(f"missing diamond table: {diamond}")

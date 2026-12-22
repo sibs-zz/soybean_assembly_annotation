@@ -91,7 +91,7 @@ REF_DIAMOND_MAX_TARGET_SEQS=5
 # 写死：仅这 5 套（ZH13 v2/v3 + Wm82 a2.v1/gnm4/gnm6）
 REF_PROT_FASTAS=(
     "${REF_PROT_SEARCH}/ZH13.v2.prot.fasta"
-    "${REF_PROT_SEARCH}/ZH13v3.0_mRNA_nuclear_20250729_pro.fasta"
+    "${REF_PROT_SEARCH}/GmaxZH13_v3.0_nuclear_pro.fasta"
     "${REF_PROT_SEARCH}/Wm82.a2.v1.prot.fasta"
     "${REF_PROT_SEARCH}/glyma.Wm82.gnm4.ann1.T8TQ.protein.faa"
     "${REF_PROT_SEARCH}/glyma.Wm82.gnm6.ann1.PKSW.protein.faa"
@@ -102,7 +102,7 @@ REF_PROT_FASTAS=(
 ############################
 
 RUN_START_FIX=0
-START_FIX_ZH13_FA="/home/zzh/ref/ZH13_v3/ZH13v3.0_mRNA_nuclear_20250729_pro.fasta"
+START_FIX_ZH13_FA="/home/zzh/ref/blastdb/prot/GmaxZH13_v3.0_nuclear_pro.fasta"
 START_FIX_WM82_FA="/home/zzh/ref/glyma.Wm82.gnm6.ann1.PKSW.protein.faa"
 START_FIX_MIN_PIDENT=95
 START_FIX_MIN_NTERM_IDENT=0.95
@@ -456,7 +456,7 @@ START_FIX_EVIDENCE="${START_FIX_DIR}/${PREFIX}.start_codon_correction.tsv"
 START_FIX_MARKER="${START_FIX_DIR}/${PREFIX}.start_fix.done"
 START_FIX_ZH13_BLAST="${START_FIX_DIR}/${PREFIX}.vs_ZH13v3_startfix.tsv"
 START_FIX_WM82_BLAST="${START_FIX_DIR}/${PREFIX}.vs_Wm82_gnm6_startfix.tsv"
-START_FIX_ZH13_DMND="${REF_DMND_DIR}/ZH13v3.0_mRNA_nuclear_20250729_pro.dmnd"
+START_FIX_ZH13_DMND="${REF_DMND_DIR}/GmaxZH13_v3.0_nuclear_pro.dmnd"
 START_FIX_WM82_DMND="${REF_DMND_DIR}/glyma.Wm82.gnm6.ann1.PKSW.protein.dmnd"
 
 if [[ "${RUN_START_FIX}" -eq 1 ]]; then
