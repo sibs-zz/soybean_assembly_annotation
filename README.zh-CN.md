@@ -45,6 +45,7 @@ flowchart TD
     N09["09 功能注释 + 改名"]
     N10["10 正式蛋白编码集"]
     N11["11 功能表 + 最终 Salmon"]
+    N12["12 NCBI 提交候选"]
   end
 
   HiFi --> A01
@@ -56,7 +57,7 @@ flowchart TD
   N01 --> A10
   A07 --> N01 --> N02 --> N03
   RNA --> N02
-  N02 --> N04 --> N05 --> N06 --> N07 --> N08 --> N09 --> N10 --> N11
+  N02 --> N04 --> N05 --> N06 --> N07 --> N08 --> N09 --> N10 --> N11 --> N12
   N06b --> N07
   N03 --> N07
 ```
@@ -69,7 +70,7 @@ flowchart TD
 | `alternative_homolog_HC` | ZH13 v3 没有合格命中，其他大豆参考有 |
 | `transcript_supported_nonreference` | 没有合格同源，保留转录本 TPM 之和至少 1，且编码区 TE 覆盖不超过 0.5。这一档是候选 |
 
-短模型修订、反义排除和短片段排除默认只写报告，不改 `13_final`。位点编号不重排。11 步写功能表，并做一次带竞争转录本和基因组 decoy 的 Salmon。这次定量不回头改分类。`12_renamed/` 保留改名后的全部基因，包括后来没进正式集的基因。
+短模型修订、反义排除和短片段排除默认只写报告，不改 `13_final`。位点编号不重排。11 步写功能表，并做一次带竞争转录本和基因组 decoy 的 Salmon。这次定量不回头改分类。`12_renamed/` 保留改名后的全部基因，包括后来没进正式集的基因。12 步把冻结的 `13_final` 转成 NCBI 提交候选，不改组装 FASTA，也不改 `13_final`。locus_tag 尚未注册时，可以先做本地 `--test`。正式 `--release` 和 `finalize` 要等注册前缀、BioProject/BioSample 和正式 `template.sbt`。
 
 ---
 
@@ -83,7 +84,7 @@ soybean_assembly_annotation/
 ├── env/                           # conda 环境
 ├── assembly/                      # 组装 01–10（KD35、N2L）
 │   └── batch2/                    # BZ、DY11、TH2、TZX1998、TZX253 实际运行的 01–10
-├── annotation/                    # EDTA → BRAKER → EVM → polish → 最终注释
+├── annotation/                    # EDTA → BRAKER → EVM → polish → 最终注释 → NCBI 候选
 └── preprocess/                    # 可选：HiFi / Hi-C / RNA 清洗
 ```
 
@@ -129,7 +130,7 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 
 第二批（BZ、DY11、TH2、TZX1998、TZX253）用 `assembly/batch2/`。先跑 `01_prep_hifi_hic.sh`。HiFi 和 Hi-C 命名为 `<品种>_hifi.fq.gz`、`<品种>_hic_{1,2}.fq.gz`。05–07 与第一批是同一套严格程序，脚本所在目录名为 `batch2` 时选择这五个品种，Python 辅助脚本仍在 `assembly/`。注释脚本与第一批相同，只把 `SAMPLES` 改成五个品种，`ROOT` 指向该批目录，`RNA_DIR` 仍用共享的 RNA 目录。基因组以 `samples.tsv` 为准：第 2 列是 FASTA，第 3 列是 sha256，第 7 列是注释输出目录。sha256 为 `PENDING` 时拒绝启动。这五套还没有用严格的 05–06 重装，注释也没有重跑。
 
-注释 09 的单样本写法是 `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`。10 和 11 用品种前缀：`SAMPLE=KD35 bash 10_final_anno.sh`、`SAMPLE=KD35 bash 11_final_function.sh`。10 不跑 BUSCO 时加 `RUN_BUSCO_FINAL=0`。重跑 10 之后要再跑 11。
+注释 09 的单样本写法是 `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`。10 和 11 用品种前缀：`SAMPLE=KD35 bash 10_final_anno.sh`、`SAMPLE=KD35 bash 11_final_function.sh`。10 不跑 BUSCO 时加 `RUN_BUSCO_FINAL=0`。重跑 10 之后要再跑 11。12 步也用品种前缀：`bash 12_ncbi_submission.sh KD35 prepare`，然后 `fcs`、`validate --test`。
 
 ---
 
@@ -162,18 +163,20 @@ $ROOT/rna_clean/     Atlas RNA-seq 双端
 
 11 步（`11_final_function.sh`，辅助脚本 `final_function_table.py`）为 `13_final` 的每个基因写一行功能注释。蛋白与 09 步某条蛋白完全相同的转录本，沿用那条蛋白的 eggNOG、InterProScan、SwissProt、ZH13 v3 和 Wm82 a6 结果；10 步改过的蛋白用同样的工具和数据库重新注释。两个样本可以放在同一次运行里，eggNOG 数据库只扫描一遍。随后对正式转录本、竞争转录本（不完整、断裂 ORF、跨 gap、不确定、TE 相关、未放置和非编码）以及作为 decoy 的基因组再做一次 Salmon。`*.final.salmon.tsv` 只汇总正式基因。和 10 步表达判断不一致的基因记在 `*.expression_class_disagreement.tsv`，分类不改。投稿用这张表，不用 `12_renamed/*.renamed.gene_functional_annotation.tsv`。
 
+12 步（`12_ncbi_submission.sh`，辅助脚本 `12_ncbi_submission_lib.py`）写出 `15_ncbi_submission/`。模式是 `prepare`、`fcs`、`validate`、`finalize`。`--test` 只用 `ncbi_config/template.test.sbt` 做本地检查。`.val` 和 `.dr` 分开统计，`.val` 的 ERROR、REJECT、FATAL 必须为 0。ShortExon 这类 WARNING 在模型仍留在基因集里时保留。
+
 筛选规则在 `*.final.criteria.txt`。每个基因取最长蛋白做的 BUSCO 摘要在 `*.final.busco.short_summary.txt`。
 
 重复序列仍在 `12_renamed/*.renamed.repeat.gff3.gz`。TE ID 不改成基因号。不要用 `12_renamed` 的全量 GFF 或 `11_publication/` 报基因数。
 
 ### 基因数
 
-蛋白 BUSCO 用 embryophyta_odb10，每个基因取最长蛋白。下面 KD35 和 N2L 是 2026-12-17 完成的 v2。正式 EVM 权重是 BRAKER 4、Helixer 4、Mikado 7、miniprot 8、PASA 10。AUGUSTUS 和 GeneMark 留在 BRAKER 目录，不单独进入 EVM。
+蛋白 BUSCO 用 embryophyta_odb10，每个基因取最长蛋白。下面 KD35 和 N2L 是 2026-12-23 异构体归并后的 v2。转录本 ID 和序列没有改。正式 EVM 权重是 BRAKER 4、Helixer 4、Mikado 7、miniprot 8、PASA 10。AUGUSTUS 和 GeneMark 留在 BRAKER 目录，不单独进入 EVM。
 
 | 品种 | 基因 | conserved_HC | alternative_homolog_HC | transcript_supported_nonreference | 转录本 | BUSCO 完整 |
 |------|-----:|-------------:|-----------------------:|----------------------------------:|-------:|------------|
-| KD35 | 52,693 | 46,901 | 3,684 | 2,108 | 121,956 | C:99.5%（缺失 2） |
-| N2L | 51,476 | 46,261 | 3,249 | 1,966 | 117,558 | C:99.5%（缺失 3） |
+| KD35 | 52,684 | 46,893 | 3,683 | 2,108 | 121,956 | C:99.5%（缺失 2） |
+| N2L | 51,475 | 46,261 | 3,248 | 1,966 | 117,558 | C:99.5%（缺失 3） |
 
 BZ、DY11、TH2、TZX1998、TZX253 还没有用这套 v2 重跑。它们上一版基因数仍是 BZ 54,837、DY11 54,189、TH2 54,751、TZX1998 54,153、TZX253 56,173，类别名是旧的。
 

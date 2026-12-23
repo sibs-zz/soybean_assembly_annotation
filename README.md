@@ -45,6 +45,7 @@ flowchart TD
     N09["09 Functional annotation + rename"]
     N10["10 Final protein-coding set"]
     N11["11 Functional table + final Salmon"]
+    N12["12 NCBI submission candidate"]
   end
 
   HiFi --> A01
@@ -56,7 +57,7 @@ flowchart TD
   N01 --> A10
   A07 --> N01 --> N02 --> N03
   RNA --> N02
-  N02 --> N04 --> N05 --> N06 --> N07 --> N08 --> N09 --> N10 --> N11
+  N02 --> N04 --> N05 --> N06 --> N07 --> N08 --> N09 --> N10 --> N11 --> N12
   N06b --> N07
   N03 --> N07
 ```
@@ -69,7 +70,7 @@ flowchart TD
 | `alternative_homolog_HC` | ZH13 v3 has no qualifying hit; another soybean reference does |
 | `transcript_supported_nonreference` | No qualifying homology, retained-transcript TPM sum ≥ 1, and CDS TE coverage ≤ 0.5. This class is a candidate, not a gene confirmed by TPM alone |
 
-Short-model repair, antisense exclusion, and short-fragment exclusion write reports by default and do not change `13_final` unless the corresponding apply flag is set to 1. Locus IDs are not renumbered. Step 11 writes the functional table and a final Salmon quantification. That quantification is not fed back into the classes. `12_renamed/` keeps every renamed gene, including those later left out of `13_final`.
+Short-model repair, antisense exclusion, and short-fragment exclusion write reports by default and do not change `13_final` unless the corresponding apply flag is set to 1. Locus IDs are not renumbered. Step 11 writes the functional table and a final Salmon quantification. That quantification is not fed back into the classes. `12_renamed/` keeps every renamed gene, including those later left out of `13_final`. Step 12 converts the frozen `13_final` set into an NCBI submission candidate. It does not edit the assembly FASTA or `13_final`. Local `--test` validation can pass before the locus_tag prefix is registered. Official `--release` and `finalize` stay blocked until a registered prefix, BioProject/BioSample metadata, and a release `template.sbt` are supplied.
 
 ---
 
@@ -83,7 +84,7 @@ soybean_assembly_annotation/
 ├── env/                           # conda environments
 ├── assembly/                      # 01–10 T2T scripts + Python helpers (KD35, N2L)
 │   └── batch2/                    # 01–10 drivers as run for BZ, DY11, TH2, TZX1998, TZX253
-├── annotation/                    # EDTA → BRAKER → EVM → polish → final set
+├── annotation/                    # EDTA → BRAKER → EVM → polish → final set → NCBI candidate
 └── preprocess/                    # optional HiFi / Hi-C / RNA cleaning
 ```
 
@@ -154,11 +155,14 @@ SAMPLE=KD35_primary THREADS=16 bash 08_run_pasa_update.sh
 SAMPLE=KD35_primary THREADS=16 bash 09_run_polish.sh
 bash 10_final_anno.sh
 bash 11_final_function.sh
+bash 12_ncbi_submission.sh KD35 prepare
+bash 12_ncbi_submission.sh KD35 fcs
+bash 12_ncbi_submission.sh KD35 validate --test
 ```
 
 The second batch (BZ, DY11, TH2, TZX1998, TZX253) uses `assembly/batch2/`. Run `01_prep_hifi_hic.sh` first. HiFi and Hi-C are named `<cultivar>_hifi.fq.gz` and `<cultivar>_hic_{1,2}.fq.gz`. Steps 05–07 are the same strict programs as the first batch; the script directory name selects those five samples, and the Python helpers stay in `assembly/`. The same annotation scripts are kept for that batch with `SAMPLES` set to the five cultivars, `ROOT` set to the batch directory, and `RNA_DIR` left on the shared RNA directory. `samples.tsv` is the genome source: column 2 is the FASTA, column 3 is its sha256, and column 7 is the annotation output directory. A `PENDING` sha256 refuses to start. Those five genomes have not been rebuilt with this strict 05–06, and their annotation has not been rerun.
 
-Single-sample override: `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`. Steps 10 and 11 use the cultivar prefix, not the `_primary` assembly name: `SAMPLE=KD35 bash 10_final_anno.sh`. Skip the step-10 BUSCO with `RUN_BUSCO_FINAL=0`. Rerun step 11 after any rerun of step 10.
+Single-sample override: `SAMPLE=N2L_primary THREADS=16 bash 09_run_polish.sh`. Steps 10 and 11 use the cultivar prefix, not the `_primary` assembly name: `SAMPLE=KD35 bash 10_final_anno.sh`. Skip the step-10 BUSCO with `RUN_BUSCO_FINAL=0`. Rerun step 11 after any rerun of step 10. Step 12 also uses the cultivar prefix: `bash 12_ncbi_submission.sh KD35 validate --test`.
 
 ---
 
@@ -205,18 +209,20 @@ Use these `13_final` files for the gene count and for submission:
 
 Step 11 (`11_final_function.sh`, helper `final_function_table.py`) writes one functional row per `13_final` gene. A transcript whose protein is identical to a step-09 protein reuses that protein's eggNOG, InterProScan, SwissProt, ZH13 v3 and Wm82 a6 results. A protein changed in step 10 is annotated again. The two samples can share one run so the eggNOG database is scanned once. Salmon is then run again on the final transcripts plus competitive transcripts (partial, putative pseudogene, gap, uncertain, TE-related, unplaced, and noncoding models) and the genome as decoys. `*.final.salmon.tsv` sums only the official genes. Genes whose step-10 expression flag disagrees with this quantification are listed in `*.expression_class_disagreement.tsv` and their class is left unchanged. Use the step-11 table instead of `12_renamed/*.renamed.gene_functional_annotation.tsv`.
 
+Step 12 (`12_ncbi_submission.sh`, helper `12_ncbi_submission_lib.py`) writes `15_ncbi_submission/`. Modes are `prepare`, `fcs`, `validate`, and `finalize`. `--test` uses `ncbi_config/template.test.sbt` for local QC only. Count `.val` and `.dr` separately; `.val` ERROR, REJECT, and FATAL must be 0. Remaining WARNING rows such as ShortExon are kept when the models stay in the gene set.
+
 `*.final.criteria.txt` states the filters. BUSCO protein mode on the longest protein per gene is copied to `*.final.busco.short_summary.txt`.
 
 Repeat annotation stays in `12_renamed/*.renamed.repeat.gff3.gz`. TE IDs are not rewritten as gene loci. Do not report gene numbers from the full `12_renamed` GFF or from `11_publication/`.
 
 ### Gene counts
 
-Protein BUSCO is embryophyta_odb10, longest protein per gene. KD35 and N2L below are the v2 set finished on 2026-12-17. Formal EVM weights are BRAKER 4, Helixer 4, Mikado 7, miniprot 8, and PASA 10. AUGUSTUS and GeneMark stay in the BRAKER directory and are not separate EVM evidence.
+Protein BUSCO is embryophyta_odb10, longest protein per gene. KD35 and N2L below are the v2 set after the 2026-12-23 isoform merge. Transcript IDs and sequences are unchanged. Formal EVM weights are BRAKER 4, Helixer 4, Mikado 7, miniprot 8, and PASA 10. AUGUSTUS and GeneMark stay in the BRAKER directory and are not separate EVM evidence.
 
 | Cultivar | Genes | conserved_HC | alternative_homolog_HC | transcript_supported_nonreference | Transcripts | BUSCO complete |
 |----------|------:|-------------:|-----------------------:|----------------------------------:|------------:|----------------|
-| KD35 | 52,693 | 46,901 | 3,684 | 2,108 | 121,956 | C:99.5% (missing 2) |
-| N2L | 51,476 | 46,261 | 3,249 | 1,966 | 117,558 | C:99.5% (missing 3) |
+| KD35 | 52,684 | 46,893 | 3,683 | 2,108 | 121,956 | C:99.5% (missing 2) |
+| N2L | 51,475 | 46,261 | 3,248 | 1,966 | 117,558 | C:99.5% (missing 3) |
 
 BZ, DY11, TH2, TZX1998, and TZX253 have not been rerun with this v2 pipeline. Their earlier counts were BZ 54,837, DY11 54,189, TH2 54,751, TZX1998 54,153, and TZX253 56,173 genes under the previous class names.
 
